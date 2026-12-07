@@ -14,8 +14,14 @@ export interface NewLedgerEntry {
   holdId?: string | null;
 }
 
+export interface LedgerBalances {
+  available: string;
+  held: string;
+}
+
 export interface LedgerRepository {
   append(entries: NewLedgerEntry[]): Promise<LedgerEntry[]>;
+  balances(walletId: string): Promise<LedgerBalances>;
   sum(walletId: string, bucket: BalanceBucket): Promise<string>;
   list(walletId: string): Promise<LedgerEntry[]>;
 }

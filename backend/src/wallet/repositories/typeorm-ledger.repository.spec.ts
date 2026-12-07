@@ -84,6 +84,65 @@ describe('TypeOrmLedgerRepository', () => {
     });
   });
 
+  describe('balances', () => {
+    it('returns both buckets from one grouped query', async () => {
+      const select = jest.fn().mockReturnThis();
+      const addSelect = jest.fn().mockReturnThis();
+      const where = jest.fn().mockReturnThis();
+      const groupBy = jest.fn().mockReturnThis();
+      const getRawMany = jest.fn().mockResolvedValue([
+        { bucket: BalanceBucket.AVAILABLE, total: '79.50' },
+        { bucket: BalanceBucket.HELD, total: '30.00' },
+      ]);
+      const queryBuilder = {
+        select,
+        addSelect,
+        where,
+        groupBy,
+        getRawMany,
+      } as unknown as SelectQueryBuilder<LedgerEntry>;
+
+      jest
+        .mocked(repository.createQueryBuilder)
+        .mockReturnValue(queryBuilder);
+
+      await expect(ledgerRepository.balances('1')).resolves.toEqual({
+        available: '79.50',
+        held: '30.00',
+      });
+
+      expect(select).toHaveBeenCalledWith('entry.balanceBucket', 'bucket');
+      expect(addSelect).toHaveBeenCalledWith(
+        'COALESCE(SUM(entry.amount), 0)',
+        'total',
+      );
+      expect(where).toHaveBeenCalledWith('entry.walletId = :walletId', {
+        walletId: '1',
+      });
+      expect(groupBy).toHaveBeenCalledWith('entry.balanceBucket');
+      expect(getRawMany).toHaveBeenCalled();
+    });
+
+    it('returns zeros for buckets with no entries', async () => {
+      const queryBuilder = {
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue([]),
+      } as unknown as SelectQueryBuilder<LedgerEntry>;
+
+      jest
+        .mocked(repository.createQueryBuilder)
+        .mockReturnValue(queryBuilder);
+
+      await expect(ledgerRepository.balances('1')).resolves.toEqual({
+        available: '0',
+        held: '0',
+      });
+    });
+  });
+
   describe('sum', () => {
     it('returns the database total for one bucket', async () => {
       const select = jest.fn().mockReturnThis();

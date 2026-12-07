@@ -5,15 +5,23 @@ import {
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { BalanceBucket } from './domain/balance-bucket.enum';
-import { LedgerEntryType } from './domain/ledger-entry-type.enum';
+import { HoldStatus } from './domain/hold-status.enum';
 import type {
+  LedgerBalances,
   LedgerRepository,
   NewLedgerEntry,
 } from './domain/ledger.repository';
+import { LedgerEntryType } from './domain/ledger-entry-type.enum';
+import type {
+  NewHold,
+  WalletTransaction,
+  WalletTransactionRunner,
+} from './domain/wallet-transaction';
 import type {
   CreateWalletData,
   WalletRepository,
 } from './domain/wallet.repository';
+import type { Hold } from './entities/hold.entity';
 import type { LedgerEntry } from './entities/ledger-entry.entity';
 import type { Wallet } from './entities/wallet.entity';
 import { WalletService } from './wallet.service';
@@ -61,6 +69,26 @@ class InMemoryLedgerRepository implements LedgerRepository {
     return saved;
   }
 
+  async balances(walletId: string): Promise<LedgerBalances> {
+    let available = new Decimal(0);
+    let held = new Decimal(0);
+
+    for (const entry of this.entries.filter(
+      (entry) => entry.walletId === walletId,
+    )) {
+      if (entry.balanceBucket === BalanceBucket.AVAILABLE) {
+        available = available.plus(entry.amount);
+      } else {
+        held = held.plus(entry.amount);
+      }
+    }
+
+    return {
+      available: available.toFixed(2),
+      held: held.toFixed(2),
+    };
+  }
+
   async sum(walletId: string, bucket: BalanceBucket): Promise<string> {
     return this.entries
       .filter(
@@ -76,15 +104,75 @@ class InMemoryLedgerRepository implements LedgerRepository {
   }
 }
 
+class FakeWalletTransaction implements WalletTransaction {
+  wallet: Wallet | null = null;
+  balanceSnapshot: LedgerBalances = { available: '0.00', held: '0.00' };
+  hold: Hold | null = null;
+
+  readonly lockWallet = jest.fn(async () => this.wallet);
+  readonly balances = jest.fn(async () => this.balanceSnapshot);
+  readonly createHold = jest.fn(
+    async (data: NewHold) =>
+      ({
+        holdId: '1',
+        walletId: data.walletId,
+        paymentId: data.paymentId ?? null,
+        amount: data.amount,
+        status: data.status ?? HoldStatus.ACTIVE,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }) as Hold,
+  );
+  readonly findHold = jest.fn(async () => this.hold);
+  readonly lockHold = jest.fn(async () => this.hold);
+  readonly updateHoldStatus = jest.fn(
+    async (hold: Hold, status: HoldStatus) =>
+      ({ ...hold, status, updatedAt: new Date() }) as Hold,
+  );
+  readonly appendLedger = jest.fn(async (entries: NewLedgerEntry[]) =>
+    entries.map(
+      (entry, index) =>
+        ({
+          entryId: String(index + 1),
+          ...entry,
+          createdAt: new Date(),
+        }) as LedgerEntry,
+    ),
+  );
+}
+
+class FakeWalletTransactionRunner implements WalletTransactionRunner {
+  readonly tx = new FakeWalletTransaction();
+
+  run<T>(work: (tx: WalletTransaction) => Promise<T>): Promise<T> {
+    return work(this.tx);
+  }
+}
+
+function makeHold(overrides: Partial<Hold> = {}): Hold {
+  return {
+    holdId: '1',
+    walletId: '1',
+    paymentId: 'p1',
+    amount: '40.00',
+    status: HoldStatus.ACTIVE,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Hold;
+}
+
 describe('WalletService', () => {
   let wallets: InMemoryWalletRepository;
   let ledger: InMemoryLedgerRepository;
+  let transactions: FakeWalletTransactionRunner;
   let service: WalletService;
 
   beforeEach(() => {
     wallets = new InMemoryWalletRepository();
     ledger = new InMemoryLedgerRepository();
-    service = new WalletService(wallets, ledger);
+    transactions = new FakeWalletTransactionRunner();
+    service = new WalletService(wallets, ledger, transactions);
   });
 
   describe('createWallet', () => {
@@ -163,6 +251,259 @@ describe('WalletService', () => {
         held: '30.00',
         total: '109.50',
       });
+    });
+
+    it('reads both buckets in one grouped query', async () => {
+      const wallet = await service.createWallet('7');
+      const balancesSpy = jest.spyOn(ledger, 'balances');
+      const sumSpy = jest.spyOn(ledger, 'sum');
+
+      await service.getBalance(wallet.walletId);
+
+      expect(balancesSpy).toHaveBeenCalledTimes(1);
+      expect(balancesSpy).toHaveBeenCalledWith(wallet.walletId);
+      expect(sumSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('hold', () => {
+    it('rejects an unknown wallet', async () => {
+      transactions.tx.wallet = null;
+
+      await expect(
+        service.hold('404', '10.00', 'p1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('rejects when the available balance is insufficient', async () => {
+      const wallet = await service.createWallet('7');
+      transactions.tx.wallet = wallet;
+      transactions.tx.balanceSnapshot = {
+        available: '50.00',
+        held: '0.00',
+      };
+
+      await expect(
+        service.hold(wallet.walletId, '80.00', 'p1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(transactions.tx.createHold).not.toHaveBeenCalled();
+      expect(transactions.tx.appendLedger).not.toHaveBeenCalled();
+    });
+
+    it('creates an ACTIVE hold and moves money from available to held', async () => {
+      const wallet = await service.createWallet('7');
+      transactions.tx.wallet = wallet;
+      transactions.tx.balanceSnapshot = {
+        available: '100.00',
+        held: '0.00',
+      };
+
+      const hold = await service.hold(wallet.walletId, '40.00', 'p1');
+
+      expect(hold.status).toBe(HoldStatus.ACTIVE);
+      expect(transactions.tx.lockWallet).toHaveBeenCalledWith(
+        wallet.walletId,
+      );
+      expect(transactions.tx.createHold).toHaveBeenCalledWith({
+        walletId: wallet.walletId,
+        paymentId: 'p1',
+        amount: '40.00',
+        status: HoldStatus.ACTIVE,
+      });
+      expect(transactions.tx.appendLedger).toHaveBeenCalledWith([
+        expect.objectContaining({
+          walletId: wallet.walletId,
+          entryType: LedgerEntryType.HOLD,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: '-40.00',
+          holdId: '1',
+          paymentId: 'p1',
+        }),
+        expect.objectContaining({
+          walletId: wallet.walletId,
+          entryType: LedgerEntryType.HOLD,
+          balanceBucket: BalanceBucket.HELD,
+          amount: '40.00',
+          holdId: '1',
+          paymentId: 'p1',
+        }),
+      ]);
+    });
+
+    it('rejects a zero or negative amount', async () => {
+      const wallet = await service.createWallet('7');
+      transactions.tx.wallet = wallet;
+      transactions.tx.balanceSnapshot = {
+        available: '100.00',
+        held: '0.00',
+      };
+
+      await expect(
+        service.hold(wallet.walletId, '0'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        service.hold(wallet.walletId, '-5.00'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('release', () => {
+    it('rejects an unknown hold', async () => {
+      transactions.tx.hold = null;
+
+      await expect(service.release('404')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('releases an ACTIVE hold and moves money back to available', async () => {
+      const wallet = await service.createWallet('7');
+      const hold = makeHold({ walletId: wallet.walletId });
+      transactions.tx.wallet = wallet;
+      transactions.tx.hold = hold;
+
+      const released = await service.release(hold.holdId);
+
+      expect(released.status).toBe(HoldStatus.RELEASED);
+      expect(transactions.tx.appendLedger).toHaveBeenCalledWith([
+        expect.objectContaining({
+          entryType: LedgerEntryType.RELEASE,
+          balanceBucket: BalanceBucket.HELD,
+          amount: '-40.00',
+          holdId: '1',
+        }),
+        expect.objectContaining({
+          entryType: LedgerEntryType.RELEASE,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: '40.00',
+          holdId: '1',
+        }),
+      ]);
+      expect(transactions.tx.updateHoldStatus).toHaveBeenCalledWith(
+        hold,
+        HoldStatus.RELEASED,
+      );
+    });
+
+    it('rejects a second release without writing ledger entries', async () => {
+      const wallet = await service.createWallet('7');
+      const hold = makeHold({
+        walletId: wallet.walletId,
+        status: HoldStatus.RELEASED,
+      });
+      transactions.tx.wallet = wallet;
+      transactions.tx.hold = hold;
+
+      await expect(service.release(hold.holdId)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(transactions.tx.appendLedger).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('charge', () => {
+    it('rejects an unknown hold', async () => {
+      transactions.tx.hold = null;
+
+      await expect(service.charge('404')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('charges an ACTIVE hold by consuming the held amount', async () => {
+      const wallet = await service.createWallet('7');
+      const hold = makeHold({ walletId: wallet.walletId });
+      transactions.tx.wallet = wallet;
+      transactions.tx.hold = hold;
+
+      const charged = await service.charge(hold.holdId);
+
+      expect(charged.status).toBe(HoldStatus.CHARGED);
+      expect(transactions.tx.appendLedger).toHaveBeenCalledWith([
+        expect.objectContaining({
+          entryType: LedgerEntryType.CHARGE,
+          balanceBucket: BalanceBucket.HELD,
+          amount: '-40.00',
+          holdId: '1',
+        }),
+      ]);
+      expect(transactions.tx.updateHoldStatus).toHaveBeenCalledWith(
+        hold,
+        HoldStatus.CHARGED,
+      );
+    });
+
+    it('rejects a second charge without writing ledger entries', async () => {
+      const wallet = await service.createWallet('7');
+      const hold = makeHold({
+        walletId: wallet.walletId,
+        status: HoldStatus.CHARGED,
+      });
+      transactions.tx.wallet = wallet;
+      transactions.tx.hold = hold;
+
+      await expect(service.charge(hold.holdId)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(transactions.tx.appendLedger).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('credit', () => {
+    it('rejects an unknown wallet', async () => {
+      transactions.tx.wallet = null;
+
+      await expect(
+        service.credit('404', '10.00', {
+          entryType: LedgerEntryType.TOPUP,
+        }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('adds available balance with the supplied reference', async () => {
+      const wallet = await service.createWallet('7');
+      transactions.tx.wallet = wallet;
+
+      const entry = await service.credit(wallet.walletId, '25.50', {
+        entryType: LedgerEntryType.TOPUP,
+        topupId: 't1',
+      });
+
+      expect(entry.entryType).toBe(LedgerEntryType.TOPUP);
+      expect(transactions.tx.appendLedger).toHaveBeenCalledWith([
+        expect.objectContaining({
+          walletId: wallet.walletId,
+          entryType: LedgerEntryType.TOPUP,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: '25.50',
+          topupId: 't1',
+        }),
+      ]);
+    });
+
+    it('rejects an entry type that is not a credit', async () => {
+      const wallet = await service.createWallet('7');
+
+      await expect(
+        service.credit(wallet.walletId, '10.00', {
+          entryType: LedgerEntryType.CHARGE,
+        } as never),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects a zero or negative amount', async () => {
+      const wallet = await service.createWallet('7');
+
+      await expect(
+        service.credit(wallet.walletId, '0', {
+          entryType: LedgerEntryType.TOPUP,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        service.credit(wallet.walletId, '-1.00', {
+          entryType: LedgerEntryType.TOPUP,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 

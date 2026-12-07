@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { BalanceBucket } from '../domain/balance-bucket.enum';
 import type {
+  LedgerBalances,
   LedgerRepository,
   NewLedgerEntry,
 } from '../domain/ledger.repository';
@@ -38,6 +39,10 @@ export class TypeOrmLedgerRepository implements LedgerRepository {
     return this.dataSource.transaction((manager) =>
       manager.save(LedgerEntry, rows),
     );
+  }
+
+  async balances(_walletId: string): Promise<LedgerBalances> {
+    return { available: '0', held: '0' };
   }
 
   async sum(walletId: string, bucket: BalanceBucket): Promise<string> {
