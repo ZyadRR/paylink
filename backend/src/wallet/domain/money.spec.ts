@@ -37,9 +37,25 @@ describe('money helpers', () => {
 
   it('rejects values that are not valid decimal numbers', () => {
     expect(() => assertMoneyAmount('abc')).toThrow(InvalidMoneyAmountError);
-    expect(() => assertMoneyAmount(Number.NaN)).toThrow(
+    expect(() => assertMoneyAmount('NaN')).toThrow(
       'Money amount must be finite',
     );
+  });
+
+  it('rejects JavaScript numbers so floats never enter the ledger', () => {
+    expect(() => assertMoneyAmount(10 as unknown as string)).toThrow(
+      InvalidMoneyAmountError,
+    );
+    expect(() => assertMoneyAmount(10.5 as unknown as string)).toThrow(
+      'Money amount must be a string or Decimal',
+    );
+    expect(() => assertMoneyAmount(Number.NaN as unknown as string)).toThrow(
+      InvalidMoneyAmountError,
+    );
+  });
+
+  it('still accepts a Decimal instance', () => {
+    expect(formatMoney(assertMoneyAmount(new Decimal('10.5')))).toBe('10.50');
   });
 
   it('rejects amounts that do not fit in DECIMAL(12,2)', () => {

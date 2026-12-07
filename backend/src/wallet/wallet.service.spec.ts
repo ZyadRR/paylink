@@ -194,6 +194,19 @@ describe('WalletService', () => {
       },
     );
 
+    it('rejects a JavaScript number amount', async () => {
+      const wallet = await service.createWallet('7');
+
+      await expect(
+        service.postEntry({
+          walletId: wallet.walletId,
+          entryType: LedgerEntryType.TOPUP,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: 10 as unknown as string,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
     it('stores a normalised entry and returns it', async () => {
       const wallet = await service.createWallet('7');
 
