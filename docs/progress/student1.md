@@ -114,7 +114,7 @@ npm run migration:run
 
 - The database does not enforce ledger immutability: `UPDATE`/`DELETE` on `ledger_entries` still succeed. Add a trigger or revoke privileges before claiming FR-5 immutability at the database level.
 - Postgres `NUMERIC(12,2)` silently rounds direct inserts with more than two decimal places; only the service guard rejects them.
-- `getBalance` runs two `SUM` queries (available, held). A write between them could make the two numbers come from slightly different snapshots. If this matters, replace them with one grouped query later.
+- ~~`getBalance` runs two `SUM` queries (available, held).~~ **Resolved in Phase 2:** `getBalance` now reads both buckets from one `GROUP BY balance_bucket` query.
 - `postEntry` does not enforce a non-negative available balance. Sufficient-funds checks belong to the payment/hold flow, not to the ledger primitive.
 - `createWallet` checks for an existing wallet before insert. The unique constraint still protects against a race.
 - The `users` table is minimal and has no registration logic yet. Phase 3 owns that.
@@ -132,9 +132,231 @@ npm run migration:run
    This red commit fails on assertions: `assertMoneyAmount(10)` does not throw, and `postEntry` resolves with `"10.00"` instead of rejecting.
 5. `d60a24c` — `FR-05: accept only string or Decimal money amounts`
 
-### Phase 2 candidates
+### Phase 2 candidates (superseded by Phase 2 below)
 
 - Top-up and hold operations using ledger entries (FR-4 and the hold part of the payment flow).
 - A grouped balance query if the two-query approach becomes a problem.
 - Balance/history read model for FR-3.
 - Then fees/commission, limits, audit and refunds.
+
+---
+
+## Phase 2 — Wallet holds, release, charge and credit (FR-5)
+
+**Status:** complete (service + database layer; still no HTTP endpoints).
+
+**Branch:** `feature/fr-05-wallet-holds`
+
+### Scope
+
+Phase 2 turns the append-only ledger into a usable wallet:
+
+- `hold` reserves money: `AVAILABLE` goes down by X and `HELD` goes up by X.
+- `release` returns reserved money to `AVAILABLE`.
+- `charge` consumes reserved money (it leaves `HELD`, no money returns to `AVAILABLE`).
+- `credit` adds money to `AVAILABLE` for a top-up, commission or fee income.
+- Balance reads are consistent (one grouped query).
+- The database now enforces ledger immutability with a trigger.
+
+It deliberately does not implement the payment/top-up/refund tables or any controller. Those belong to later phases. Phase 1 code was not changed except `getBalance`, which now uses the grouped query.
+
+### Final `WalletService` interface (for Student 2)
+
+```ts
+export interface WalletBalance {
+  available: string; // "0.00"
+  held: string;      // "0.00"
+  total: string;     // available + held
+}
+
+export interface CreditReference {
+  entryType:
+    | LedgerEntryType.TOPUP
+    | LedgerEntryType.COMMISSION
+    | LedgerEntryType.FEE_INCOME;
+  topupId?: string | null;
+  commissionId?: string | null;
+  paymentId?: string | null;
+}
+
+export interface PostLedgerEntry {
+  walletId: string;
+  entryType: LedgerEntryType;
+  balanceBucket: BalanceBucket;
+  amount: string | Decimal; // JS number is rejected
+  paymentId?: string | null;
+  topupId?: string | null;
+  refundRequestId?: string | null;
+  commissionId?: string | null;
+  holdId?: string | null;
+}
+
+class WalletService {
+  createWallet(userId: string, currency = 'EGP'): Promise<Wallet>;
+  getBalance(walletId: string): Promise<WalletBalance>;
+
+  hold(
+    walletId: string,
+    amount: string | Decimal,
+    paymentId?: string | null,
+  ): Promise<Hold>;
+
+  release(holdId: string): Promise<Hold>;
+  charge(holdId: string): Promise<Hold>;
+
+  credit(
+    walletId: string,
+    amount: string | Decimal,
+    ref: CreditReference,
+  ): Promise<LedgerEntry>;
+
+  postEntry(input: PostLedgerEntry): Promise<LedgerEntry>;
+}
+```
+
+**Errors to expect from Student 2 call sites:**
+
+| Method | Error | When |
+| --- | --- | --- |
+| all | `BadRequestException` | missing `userId`, invalid currency code, invalid/zero/negative amount, JS `number` amount, or a `credit` entry type outside `TOPUP`/`COMMISSION`/`FEE_INCOME`. |
+| all wallet methods | `NotFoundException` | unknown `walletId`. |
+| `createWallet` | `ConflictException` | the user already has a wallet. |
+| `hold` | `ConflictException` | `AVAILABLE < amount`. Nothing is written. |
+| `release` / `charge` | `NotFoundException` | unknown `holdId`. |
+| `release` / `charge` | `ConflictException` | the hold exists but is not `ACTIVE` (already `RELEASED` or `CHARGED`). |
+
+`Hold` is `{ holdId, walletId, paymentId, amount, status, createdAt, updatedAt }`; `status` is the `HoldStatus` enum (`ACTIVE`, `RELEASED`, `CHARGED`). `amount` and the balance fields are decimal strings with two places.
+
+### Important decisions
+
+1. **Second `release`/`charge` call is rejected, not replayed.**
+   `release`/`charge` lock the hold row and only proceed when `status === ACTIVE`. A second call throws `ConflictException` and writes no ledger entry. Rationale: a hold must produce exactly one outcome; silently returning the existing hold would hide a double-processing bug, and treating a retry as success would blur the difference between "already done" and "just done". If a later HTTP layer needs retry-safe idempotency, implement it with an idempotency key at that layer (Nest's idempotency support), not by making the state transition succeed twice. The integration test asserts the ledger entry count does not change after the rejected second call.
+
+2. **All money-moving methods are one transaction.**
+   `hold`, `release`, `charge` and `credit` each wrap their reads and writes in one `DataSource.transaction`. A failure throws before commit, so a rejected hold leaves no hold row and no ledger rows.
+
+3. **Concurrency is handled by a wallet row lock.**
+   The hard case is two simultaneous `hold`s where the balance covers only one. Each transaction runs `SELECT ... FOR UPDATE` on the wallet (`setLock('pessimistic_write')`) before reading the grouped balance. The second transaction blocks until the first commits, then sees the reduced balance and throws `ConflictException`. Exactly one hold and two ledger entries survive. This is verified against real Postgres, not in-memory fakes.
+
+4. **Lock order is wallet → hold.**
+   `release` and `charge` read the hold once to learn its wallet, lock the wallet, then lock the hold (`FOR UPDATE`) and re-check its status. Always taking the wallet lock first prevents a hold-vs-release deadlock.
+
+5. **`hold` writes two ledger rows.**
+   One `HOLD` row on `AVAILABLE` with `-X` and one on `HELD` with `+X`, both carrying the new `hold_id` and `payment_id`. `release` writes `-X` to `HELD` and `+X` to `AVAILABLE`; `charge` writes only `-X` to `HELD`. The hold row is the state machine; the ledger stays the balance source of truth.
+
+6. **`getBalance` is one grouped query.**
+   `LedgerRepository.balances(walletId)` runs:
+
+   ```sql
+   SELECT balance_bucket, COALESCE(SUM(amount), 0)
+   FROM ledger_entries
+   WHERE wallet_id = $1
+   GROUP BY balance_bucket
+   ```
+
+   Both buckets therefore come from one snapshot. `sum` is kept for compatibility but `getBalance` no longer calls it.
+
+7. **Database-level immutability.**
+   A new migration creates `prevent_ledger_entry_mutation()` and trigger `trg_ledger_entries_immutable` on `ledger_entries` for `BEFORE UPDATE OR DELETE FOR EACH ROW`. Both operations raise `ledger_entries is append-only: UPDATE/DELETE is not allowed`. The Phase 1 migration file was not edited.
+
+8. **`holds` table.**
+   `hold_id BIGSERIAL` PK, `wallet_id BIGINT NOT NULL` FK → `wallets(wallet_id) ON DELETE RESTRICT`, nullable `payment_id BIGINT`, `amount NUMERIC(12,2)` with `CHECK (amount > 0)`, `status VARCHAR(16)` with `CHECK (status IN ('ACTIVE','RELEASED','CHARGED'))`, `created_at`, `updated_at`, plus `idx_holds_wallet_status (wallet_id, status)`.
+
+9. **Money input stays `string | Decimal`.**
+   The Phase 1 guard is reused, so `number` is rejected at runtime and amounts are normalised to two decimal places before they reach Postgres.
+
+10. **Test cleanup uses `TRUNCATE`, not `DELETE`.**
+    The immutability trigger is a row-level `BEFORE DELETE` trigger; `TRUNCATE` is a table-level operation and does not fire row triggers. Each integration test starts with:
+
+    ```sql
+    TRUNCATE TABLE "ledger_entries", "holds", "wallets", "users"
+    RESTART IDENTITY CASCADE
+    ```
+
+    `CASCADE` is required because `ledger_entries` and `holds` reference `wallets`; `RESTART IDENTITY` resets the bigserial columns. A dedicated test proves `UPDATE` and `DELETE` are blocked while the same `TRUNCATE` succeeds.
+
+### Verification (real Postgres 16)
+
+Run from `backend/` with `DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink`:
+
+```bash
+npm run lint
+npm run test:cov        # unit/coverage only; no database required
+npm run test:integration
+npm run build
+```
+
+Results:
+
+- `npm run lint` — passed, no warnings.
+- `npm run test:cov` — 5 suites, 52 tests passed; 80.95% statements, 80.82% lines (threshold 70%). The TypeORM transaction runner is exercised by the integration suite, not the unit suite.
+- `npm run test:integration` — 2 suites, 8 tests passed against real Postgres.
+- `npm run build` — passed.
+- Migration cycle — `run`, `undoLastMigration`, `run` again; `holds` and `trg_ledger_entries_immutable` disappear on down and return on up.
+- Trigger behaviour — `UPDATE "ledger_entries"` and `DELETE FROM "ledger_entries"` both fail with an `append-only` error; `TRUNCATE` succeeds.
+- Concurrency — two concurrent `hold`s of 80.00 against 100.00 produce exactly one fulfilled and one `ConflictException`; final balance `available 20.00`, `held 80.00`, one ACTIVE hold, three ledger rows (top-up + the hold's two rows).
+
+### Exact change Student 4 must make to `ci.yml`
+
+Add a Postgres service container and point `DATABASE_URL` at it. In `.github/workflows/ci.yml`, under `jobs.build-test`, add `services` and job-level `env` so the existing `defaults.run.working-directory: backend` still applies:
+
+```yaml
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: paylink
+          POSTGRES_PASSWORD: paylink
+          POSTGRES_DB: paylink
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U paylink -d paylink"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:cov
+      - run: npm run test:integration
+      - run: npm run build
+      - run: docker build -t paylink-backend .
+```
+
+Notes for Student 4:
+
+- `npm run test:integration` already exists in `backend/package.json` and runs `jest --config ./test/integration/jest-integration.json --runInBand`.
+- The integration suite runs migrations itself in `beforeAll`; no separate `migration:run` CI step is needed.
+- The service is reachable at `localhost:5432` because the job is not itself a container job and the port is mapped.
+- `npm run test:cov` remains database-free; the shared `DATABASE_URL` environment variable does not affect it.
+
+### Phase 2 TDD commits
+
+1. `922de73` — `FR-05: add failing tests and stubs for wallet holds`
+   Red because of assertions, not module resolution: empty service methods, a stubbed transaction runner and a placeholder `balances` made the new unit tests fail (16 failures) and the real-Postgres integration tests fail (8 failures) while the project still compiled.
+2. `2290b87` — `FR-05: implement wallet holds, release, charge and credit`
+   Green unit and integration suites.
+3. Cleanup commit — this documentation update (service interface for Student 2 and the CI instructions for Student 4).
+
+### Remaining follow-ups
+
+- No HTTP endpoints or DTO validation yet; payment IDs reaching `hold` must already be numeric bigint strings.
+- `credit` is a service primitive; the top-up/payment flows that call it are later phases.
+- `sum` is retained on `LedgerRepository` but is no longer used by `getBalance`; remove it in a later cleanup if nothing else needs it.
+- `payment_id`, `topup_id`, `commission_id` and `hold_id` still have no foreign keys because their tables do not exist yet.
+- Fees, limits, audit log and refunds remain later phases.
