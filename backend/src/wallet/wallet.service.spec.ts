@@ -102,6 +102,12 @@ describe('WalletService', () => {
       );
     });
 
+    it('rejects an invalid currency code', async () => {
+      await expect(service.createWallet('7', 'EG')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
     it('rejects a second wallet for the same user', async () => {
       await service.createWallet('7');
 
@@ -215,6 +221,20 @@ describe('WalletService', () => {
       });
 
       expect(entry.amount).toBe('-15.00');
+    });
+
+    it('rejects when the ledger repository does not return the saved entry', async () => {
+      const wallet = await service.createWallet('7');
+      jest.spyOn(ledger, 'append').mockResolvedValueOnce([]);
+
+      await expect(
+        service.postEntry({
+          walletId: wallet.walletId,
+          entryType: LedgerEntryType.TOPUP,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: '10.00',
+        }),
+      ).rejects.toThrow('Ledger append returned no entry');
     });
 
     it('reflects every posted entry in the computed balance', async () => {

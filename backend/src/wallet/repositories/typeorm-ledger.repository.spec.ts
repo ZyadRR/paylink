@@ -29,9 +29,8 @@ describe('TypeOrmLedgerRepository', () => {
 
     manager = {
       save: jest.fn(async (_entity, rows) =>
-        (rows as LedgerEntry[]).map(
-          (row, index) =>
-            ({ ...row, entryId: String(index + 1) }) as LedgerEntry,
+        (rows as LedgerEntry[]).map((row, index) =>
+          Object.assign({}, row, { entryId: String(index + 1) }),
         ),
       ),
     };
@@ -87,11 +86,15 @@ describe('TypeOrmLedgerRepository', () => {
 
   describe('sum', () => {
     it('returns the database total for one bucket', async () => {
+      const select = jest.fn().mockReturnThis();
+      const where = jest.fn().mockReturnThis();
+      const andWhere = jest.fn().mockReturnThis();
+      const getRawOne = jest.fn().mockResolvedValue({ total: '12.34' });
       const queryBuilder = {
-        select: jest.fn().mockReturnThis(),
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        getRawOne: jest.fn().mockResolvedValue({ total: '12.34' }),
+        select,
+        where,
+        andWhere,
+        getRawOne,
       } as unknown as SelectQueryBuilder<LedgerEntry>;
 
       jest
@@ -102,15 +105,14 @@ describe('TypeOrmLedgerRepository', () => {
         ledgerRepository.sum('1', BalanceBucket.AVAILABLE),
       ).resolves.toBe('12.34');
 
-      expect(queryBuilder.select).toHaveBeenCalledWith(
+      expect(select).toHaveBeenCalledWith(
         'COALESCE(SUM(entry.amount), 0)',
         'total',
       );
-      expect(queryBuilder.where).toHaveBeenCalledWith(
-        'entry.walletId = :walletId',
-        { walletId: '1' },
-      );
-      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+      expect(where).toHaveBeenCalledWith('entry.walletId = :walletId', {
+        walletId: '1',
+      });
+      expect(andWhere).toHaveBeenCalledWith(
         'entry.balanceBucket = :bucket',
         { bucket: BalanceBucket.AVAILABLE },
       );

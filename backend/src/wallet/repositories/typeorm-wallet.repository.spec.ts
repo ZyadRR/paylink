@@ -14,7 +14,15 @@ describe('TypeOrmWalletRepository', () => {
   beforeEach(() => {
     repository = {
       create: jest.fn((value) => value as Wallet),
-      save: jest.fn(async (value) => ({ ...value, walletId: '1' }) as Wallet),
+      save: jest.fn(
+        async () =>
+          ({
+            walletId: '1',
+            userId: '7',
+            currency: 'EGP',
+            createdAt: new Date(),
+          }) as Wallet,
+      ),
       findOneBy: jest.fn(),
     };
 
