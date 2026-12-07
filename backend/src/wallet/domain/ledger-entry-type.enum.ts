@@ -1,0 +1,9 @@
+export enum LedgerEntryType {
+  TOPUP = 'TOPUP',
+  HOLD = 'HOLD',
+  RELEASE = 'RELEASE',
+  CHARGE = 'CHARGE',
+  FEE_INCOME = 'FEE_INCOME',
+  COMMISSION = 'COMMISSION',
+  REFUND = 'REFUND',
+}

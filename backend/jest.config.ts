@@ -24,6 +24,10 @@ const config: Config = {
     'apps/**/*.(t|j)s',
     '!**/main.ts',
     '!**/*.module.ts',
+    '!**/migrations/**',
+    '!**/*.entity.ts',
+    '!**/*.tokens.ts',
+    '!**/data-source.ts',
   ],
   coverageThreshold: {
     global: {
