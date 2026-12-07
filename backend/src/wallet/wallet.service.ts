@@ -29,7 +29,7 @@ export interface PostLedgerEntry {
   walletId: string;
   entryType: LedgerEntryType;
   balanceBucket: BalanceBucket;
-  amount: string | number;
+  amount: string | Decimal;
   paymentId?: string | null;
   topupId?: string | null;
   refundRequestId?: string | null;

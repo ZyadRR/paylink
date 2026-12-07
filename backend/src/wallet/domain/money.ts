@@ -6,8 +6,14 @@ const MAX_ABSOLUTE_AMOUNT = new Decimal('10000000000');
 export class InvalidMoneyAmountError extends Error {}
 
 export function assertMoneyAmount(
-  value: string | number | Decimal,
+  value: string | Decimal,
 ): Decimal {
+  if (typeof value !== 'string' && !Decimal.isDecimal(value)) {
+    throw new InvalidMoneyAmountError(
+      'Money amount must be a string or Decimal',
+    );
+  }
+
   let amount: Decimal;
 
   try {
