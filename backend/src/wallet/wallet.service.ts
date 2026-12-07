@@ -99,13 +99,9 @@ export class WalletService {
       throw new NotFoundException('Wallet not found');
     }
 
-    const [available, held] = await Promise.all([
-      this.ledger.sum(walletId, BalanceBucket.AVAILABLE),
-      this.ledger.sum(walletId, BalanceBucket.HELD),
-    ]);
-
-    const availableAmount = new Decimal(available);
-    const heldAmount = new Decimal(held);
+    const balances = await this.ledger.balances(walletId);
+    const availableAmount = new Decimal(balances.available);
+    const heldAmount = new Decimal(balances.held);
 
     return {
       available: formatMoney(availableAmount),
@@ -119,27 +115,133 @@ export class WalletService {
     amount: string | Decimal,
     paymentId: string | null = null,
   ): Promise<Hold> {
-    return this.buildStubHold(
-      '0',
-      walletId,
-      this.stubAmount(amount),
-      HoldStatus.ACTIVE,
-      paymentId,
-    );
+    const value = this.toPositiveAmount(amount);
+    const normalizedAmount = formatMoney(value);
+
+    return this.transactions.run(async (tx) => {
+      const wallet = await tx.lockWallet(walletId);
+
+      if (!wallet) {
+        throw new NotFoundException('Wallet not found');
+      }
+
+      const balances = await tx.balances(walletId);
+
+      if (new Decimal(balances.available).lessThan(value)) {
+        throw new ConflictException('Insufficient available balance');
+      }
+
+      const hold = await tx.createHold({
+        walletId,
+        paymentId: paymentId ?? null,
+        amount: normalizedAmount,
+        status: HoldStatus.ACTIVE,
+      });
+
+      await tx.appendLedger([
+        {
+          walletId,
+          entryType: LedgerEntryType.HOLD,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: formatMoney(value.negated()),
+          paymentId: paymentId ?? null,
+          holdId: hold.holdId,
+        },
+        {
+          walletId,
+          entryType: LedgerEntryType.HOLD,
+          balanceBucket: BalanceBucket.HELD,
+          amount: normalizedAmount,
+          paymentId: paymentId ?? null,
+          holdId: hold.holdId,
+        },
+      ]);
+
+      return hold;
+    });
   }
 
   async release(holdId: string): Promise<Hold> {
-    return this.buildStubHold(
-      holdId,
-      '',
-      '0.00',
-      HoldStatus.RELEASED,
-      null,
-    );
+    return this.transactions.run(async (tx) => {
+      const snapshot = await tx.findHold(holdId);
+
+      if (!snapshot) {
+        throw new NotFoundException('Hold not found');
+      }
+
+      const wallet = await tx.lockWallet(snapshot.walletId);
+
+      if (!wallet) {
+        throw new NotFoundException('Wallet not found');
+      }
+
+      const hold = await tx.lockHold(holdId);
+
+      if (!hold) {
+        throw new NotFoundException('Hold not found');
+      }
+
+      this.assertActiveHold(hold);
+
+      const amount = new Decimal(hold.amount);
+
+      await tx.appendLedger([
+        {
+          walletId: hold.walletId,
+          entryType: LedgerEntryType.RELEASE,
+          balanceBucket: BalanceBucket.HELD,
+          amount: formatMoney(amount.negated()),
+          holdId: hold.holdId,
+        },
+        {
+          walletId: hold.walletId,
+          entryType: LedgerEntryType.RELEASE,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: formatMoney(amount),
+          holdId: hold.holdId,
+        },
+      ]);
+
+      return tx.updateHoldStatus(hold, HoldStatus.RELEASED);
+    });
   }
 
   async charge(holdId: string): Promise<Hold> {
-    return this.buildStubHold(holdId, '', '0.00', HoldStatus.CHARGED, null);
+    return this.transactions.run(async (tx) => {
+      const snapshot = await tx.findHold(holdId);
+
+      if (!snapshot) {
+        throw new NotFoundException('Hold not found');
+      }
+
+      const wallet = await tx.lockWallet(snapshot.walletId);
+
+      if (!wallet) {
+        throw new NotFoundException('Wallet not found');
+      }
+
+      const hold = await tx.lockHold(holdId);
+
+      if (!hold) {
+        throw new NotFoundException('Hold not found');
+      }
+
+      this.assertActiveHold(hold);
+
+      const amount = new Decimal(hold.amount);
+
+      await tx.appendLedger([
+        {
+          walletId: hold.walletId,
+          entryType: LedgerEntryType.CHARGE,
+          balanceBucket: BalanceBucket.HELD,
+          amount: formatMoney(amount.negated()),
+          holdId: hold.holdId,
+        },
+      ]);
+
+      return tx.updateHoldStatus(hold, HoldStatus.CHARGED);
+    });
   }
 
   async credit(
@@ -147,41 +249,34 @@ export class WalletService {
     amount: string | Decimal,
     ref: CreditReference,
   ): Promise<LedgerEntry> {
-    return {
-      entryId: '0',
-      walletId,
-      paymentId: ref.paymentId ?? null,
-      topupId: ref.topupId ?? null,
-      refundRequestId: null,
-      commissionId: ref.commissionId ?? null,
-      holdId: null,
-      entryType: ref.entryType,
-      balanceBucket: BalanceBucket.AVAILABLE,
-      amount: this.stubAmount(amount),
-      createdAt: new Date(),
-    } as LedgerEntry;
-  }
+    const value = this.toPositiveAmount(amount);
+    this.assertCreditReference(ref);
 
-  private stubAmount(amount: string | Decimal): string {
-    return typeof amount === 'string' ? amount : formatMoney(amount);
-  }
+    return this.transactions.run(async (tx) => {
+      const wallet = await tx.lockWallet(walletId);
 
-  private buildStubHold(
-    holdId: string,
-    walletId: string,
-    amount: string,
-    status: HoldStatus,
-    paymentId: string | null,
-  ): Hold {
-    return {
-      holdId,
-      walletId,
-      paymentId,
-      amount,
-      status,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    } as Hold;
+      if (!wallet) {
+        throw new NotFoundException('Wallet not found');
+      }
+
+      const [entry] = await tx.appendLedger([
+        {
+          walletId,
+          entryType: ref.entryType,
+          balanceBucket: BalanceBucket.AVAILABLE,
+          amount: formatMoney(value),
+          paymentId: ref.paymentId ?? null,
+          topupId: ref.topupId ?? null,
+          commissionId: ref.commissionId ?? null,
+        },
+      ]);
+
+      if (!entry) {
+        throw new Error('Ledger append returned no entry');
+      }
+
+      return entry;
+    });
   }
 
   async postEntry(input: PostLedgerEntry): Promise<LedgerEntry> {
@@ -222,5 +317,47 @@ export class WalletService {
     }
 
     return saved;
+  }
+
+  private toPositiveAmount(amount: string | Decimal): Decimal {
+    let value: Decimal;
+
+    try {
+      value = assertMoneyAmount(amount);
+    } catch (error) {
+      if (error instanceof InvalidMoneyAmountError) {
+        throw new BadRequestException(error.message);
+      }
+
+      throw error;
+    }
+
+    if (!value.isPositive()) {
+      throw new BadRequestException('Amount must be greater than zero');
+    }
+
+    return value;
+  }
+
+  private assertActiveHold(hold: Hold): void {
+    if (hold.status !== HoldStatus.ACTIVE) {
+      throw new ConflictException(
+        `Hold is ${hold.status} and cannot be changed again`,
+      );
+    }
+  }
+
+  private assertCreditReference(ref: CreditReference): void {
+    const allowed = new Set<LedgerEntryType>([
+      LedgerEntryType.TOPUP,
+      LedgerEntryType.COMMISSION,
+      LedgerEntryType.FEE_INCOME,
+    ]);
+
+    if (!ref || !allowed.has(ref.entryType)) {
+      throw new BadRequestException(
+        'Credit entry type must be TOPUP, COMMISSION or FEE_INCOME',
+      );
+    }
   }
 }

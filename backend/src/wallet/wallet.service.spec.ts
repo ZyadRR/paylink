@@ -127,7 +127,7 @@ class FakeWalletTransaction implements WalletTransaction {
   readonly lockHold = jest.fn(async () => this.hold);
   readonly updateHoldStatus = jest.fn(
     async (hold: Hold, status: HoldStatus) =>
-      ({ ...hold, status, updatedAt: new Date() }) as Hold,
+      Object.assign({}, hold, { status, updatedAt: new Date() }) as Hold,
   );
   readonly appendLedger = jest.fn(async (entries: NewLedgerEntry[]) =>
     entries.map(

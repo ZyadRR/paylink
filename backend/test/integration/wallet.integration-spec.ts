@@ -83,11 +83,11 @@ describe('WalletService (Postgres integration)', () => {
   it('holds money as two ledger entries and one ACTIVE hold', async () => {
     await fund('100.00');
 
-    const hold = await service.hold(walletId, '40.00', 'p1');
+    const hold = await service.hold(walletId, '40.00', '1');
 
     expect(hold.status).toBe(HoldStatus.ACTIVE);
     expect(hold.amount).toBe('40.00');
-    expect(hold.paymentId).toBe('p1');
+    expect(hold.paymentId).toBe('1');
 
     await expect(service.getBalance(walletId)).resolves.toEqual({
       available: '60.00',
@@ -116,7 +116,7 @@ describe('WalletService (Postgres integration)', () => {
     await fund('50.00');
 
     await expect(
-      service.hold(walletId, '80.00', 'p1'),
+      service.hold(walletId, '80.00', '1'),
     ).rejects.toBeInstanceOf(ConflictException);
 
     await expect(service.getBalance(walletId)).resolves.toEqual({
@@ -130,7 +130,7 @@ describe('WalletService (Postgres integration)', () => {
 
   it('releases a hold exactly once', async () => {
     await fund('100.00');
-    const hold = await service.hold(walletId, '40.00', 'p1');
+    const hold = await service.hold(walletId, '40.00', '1');
 
     const released = await service.release(hold.holdId);
 
@@ -156,7 +156,7 @@ describe('WalletService (Postgres integration)', () => {
 
   it('charges a hold exactly once', async () => {
     await fund('100.00');
-    const hold = await service.hold(walletId, '40.00', 'p1');
+    const hold = await service.hold(walletId, '40.00', '1');
 
     const charged = await service.charge(hold.holdId);
 
@@ -184,8 +184,8 @@ describe('WalletService (Postgres integration)', () => {
     await fund('100.00');
 
     const results = await Promise.allSettled([
-      service.hold(walletId, '80.00', 'p1'),
-      service.hold(walletId, '80.00', 'p2'),
+      service.hold(walletId, '80.00', '1'),
+      service.hold(walletId, '80.00', '2'),
     ]);
 
     const fulfilled = results.filter((result) => result.status === 'fulfilled');

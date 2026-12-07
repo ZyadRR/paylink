@@ -41,8 +41,29 @@ export class TypeOrmLedgerRepository implements LedgerRepository {
     );
   }
 
-  async balances(_walletId: string): Promise<LedgerBalances> {
-    return { available: '0', held: '0' };
+  async balances(walletId: string): Promise<LedgerBalances> {
+    const rows = await this.repository
+      .createQueryBuilder('entry')
+      .select('entry.balanceBucket', 'bucket')
+      .addSelect('COALESCE(SUM(entry.amount), 0)', 'total')
+      .where('entry.walletId = :walletId', { walletId })
+      .groupBy('entry.balanceBucket')
+      .getRawMany<{ bucket: BalanceBucket; total: string }>();
+
+    let available = '0';
+    let held = '0';
+
+    for (const row of rows) {
+      if (row.bucket === BalanceBucket.AVAILABLE) {
+        available = row.total;
+      }
+
+      if (row.bucket === BalanceBucket.HELD) {
+        held = row.total;
+      }
+    }
+
+    return { available, held };
   }
 
   async sum(walletId: string, bucket: BalanceBucket): Promise<string> {
