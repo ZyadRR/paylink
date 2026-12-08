@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AuditModule } from '../audit/audit.module';
 import { Hold } from './entities/hold.entity';
 import { LedgerEntry } from './entities/ledger-entry.entity';
 import { TopUp } from './entities/top-up.entity';
@@ -16,7 +17,10 @@ import { WalletService } from './wallet.service';
 import { WalletViewService } from './wallet-view.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Wallet, LedgerEntry, Hold, TopUp])],
+  imports: [
+    TypeOrmModule.forFeature([Wallet, LedgerEntry, Hold, TopUp]),
+    AuditModule,
+  ],
   providers: [
     WalletService,
     WalletViewService,

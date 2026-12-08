@@ -125,8 +125,6 @@ export class WalletService {
     paymentId: string | null = null,
     audit?: WalletAuditContext,
   ): Promise<Hold> {
-    void audit;
-    void this.audit;
     const value = this.toPositiveAmount(amount);
     const normalizedAmount = formatMoney(value);
 
@@ -169,12 +167,28 @@ export class WalletService {
         },
       ]);
 
+      if (audit) {
+        await tx.recordAudit?.({
+          actorUserId: audit.actorUserId,
+          action: 'WALLET_HOLD',
+          entityType: 'hold',
+          entityId: hold.holdId,
+          reason: audit.reason ?? null,
+          before: null,
+          after: {
+            walletId,
+            paymentId: paymentId ?? null,
+            amount: normalizedAmount,
+            status: hold.status,
+          },
+        });
+      }
+
       return hold;
     });
   }
 
   async release(holdId: string, audit?: WalletAuditContext): Promise<Hold> {
-    void audit;
     return this.transactions.run(async (tx) => {
       const snapshot = await tx.findHold(holdId);
 
@@ -215,12 +229,25 @@ export class WalletService {
         },
       ]);
 
-      return tx.updateHoldStatus(hold, HoldStatus.RELEASED);
+      const updated = await tx.updateHoldStatus(hold, HoldStatus.RELEASED);
+
+      if (audit) {
+        await tx.recordAudit?.({
+          actorUserId: audit.actorUserId,
+          action: 'WALLET_RELEASE',
+          entityType: 'hold',
+          entityId: updated.holdId,
+          reason: audit.reason ?? null,
+          before: { status: HoldStatus.ACTIVE },
+          after: { status: updated.status },
+        });
+      }
+
+      return updated;
     });
   }
 
   async charge(holdId: string, audit?: WalletAuditContext): Promise<Hold> {
-    void audit;
     return this.transactions.run(async (tx) => {
       const snapshot = await tx.findHold(holdId);
 
@@ -254,7 +281,21 @@ export class WalletService {
         },
       ]);
 
-      return tx.updateHoldStatus(hold, HoldStatus.CHARGED);
+      const updated = await tx.updateHoldStatus(hold, HoldStatus.CHARGED);
+
+      if (audit) {
+        await tx.recordAudit?.({
+          actorUserId: audit.actorUserId,
+          action: 'WALLET_CHARGE',
+          entityType: 'hold',
+          entityId: updated.holdId,
+          reason: audit.reason ?? null,
+          before: { status: HoldStatus.ACTIVE },
+          after: { status: updated.status },
+        });
+      }
+
+      return updated;
     });
   }
 
@@ -264,7 +305,6 @@ export class WalletService {
     ref: CreditReference,
     audit?: WalletAuditContext,
   ): Promise<LedgerEntry> {
-    void audit;
     const value = this.toPositiveAmount(amount);
     this.assertCreditReference(ref);
 
@@ -291,6 +331,25 @@ export class WalletService {
         throw new Error('Ledger append returned no entry');
       }
 
+      if (audit) {
+        await tx.recordAudit?.({
+          actorUserId: audit.actorUserId,
+          action: 'WALLET_CREDIT',
+          entityType: 'ledger_entry',
+          entityId: entry.entryId,
+          reason: audit.reason ?? null,
+          before: null,
+          after: {
+            walletId,
+            entryType: ref.entryType,
+            amount: formatMoney(value),
+            paymentId: ref.paymentId ?? null,
+            topupId: ref.topupId ?? null,
+            commissionId: ref.commissionId ?? null,
+          },
+        });
+      }
+
       return entry;
     });
   }
@@ -299,7 +358,6 @@ export class WalletService {
     input: PostLedgerEntry,
     audit?: WalletAuditContext,
   ): Promise<LedgerEntry> {
-    void audit;
     const wallet = await this.wallets.findById(input.walletId);
 
     if (!wallet) {
@@ -334,6 +392,23 @@ export class WalletService {
 
     if (!saved) {
       throw new Error('Ledger append returned no entry');
+    }
+
+    if (audit) {
+      await this.audit?.record({
+        actorUserId: audit.actorUserId,
+        action: 'WALLET_ENTRY',
+        entityType: 'ledger_entry',
+        entityId: saved.entryId,
+        reason: audit.reason ?? null,
+        before: null,
+        after: {
+          walletId: input.walletId,
+          entryType: input.entryType,
+          balanceBucket: input.balanceBucket,
+          amount: formatMoney(amount),
+        },
+      });
     }
 
     return saved;

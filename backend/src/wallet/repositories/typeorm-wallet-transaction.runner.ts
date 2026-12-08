@@ -1,5 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
+import { AuditService } from '../../audit/audit.service';
+import type {
+  AuditLogRecord,
+  RecordAuditInput,
+} from '../../audit/domain/audit.repository';
 import { BalanceBucket } from '../domain/balance-bucket.enum';
 import { HoldStatus } from '../domain/hold-status.enum';
 import type {
@@ -19,17 +24,24 @@ import { Wallet } from '../entities/wallet.entity';
 export class TypeOrmWalletTransactionRunner
   implements WalletTransactionRunner
 {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    @Optional()
+    private readonly audit?: AuditService,
+  ) {}
 
   run<T>(work: (tx: WalletTransaction) => Promise<T>): Promise<T> {
     return this.dataSource.transaction((manager) =>
-      work(new TypeOrmWalletTransaction(manager)),
+      work(new TypeOrmWalletTransaction(manager, this.audit)),
     );
   }
 }
 
 class TypeOrmWalletTransaction implements WalletTransaction {
-  constructor(private readonly manager: EntityManager) {}
+  constructor(
+    private readonly manager: EntityManager,
+    private readonly audit?: AuditService,
+  ) {}
 
   lockWallet(walletId: string): Promise<Wallet | null> {
     return this.manager
@@ -117,5 +129,12 @@ class TypeOrmWalletTransaction implements WalletTransaction {
     );
 
     return repository.save(rows);
+  }
+
+  recordAudit(input: RecordAuditInput): Promise<AuditLogRecord> {
+    if (!this.audit) {
+      throw new Error('AuditService is not available in wallet transaction');
+    }
+    return this.audit.record(input, this.manager);
   }
 }
