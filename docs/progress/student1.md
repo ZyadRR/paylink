@@ -574,16 +574,18 @@ class CommissionService {
 | `CommissionService.creditForPayment` | `BadRequestException` | JavaScript `number`: `Money amount must be a string or Decimal`. |
 | `CommissionService.creditForPayment` | `BadRequestException` | Invalid/non-finite/>2 decimals: same messages as above. |
 | `CommissionService.creditForPayment` | `BadRequestException` | Negative fee: `Fee must not be negative`. |
+| `CommissionService.creditForPayment` | `ConflictException` | Same `paymentId` but different normalized `agentWalletId` or `feeAmount`: `Commission already exists for this payment with different details`. |
 | `CommissionService` constructor | `Error` | Bad config: `COMMISSION_RATE must be a decimal fraction` or `COMMISSION_RATE must be between 0 and 1`. |
 | `CommissionService.creditForPayment` | `NotFoundException` | Unknown agent wallet (propagated from `WalletService.credit`): `Wallet not found`. |
 | `CommissionService.creditForPayment` | original error | Credit failed and no ledger row was found: the error is rethrown after the commission is marked `FAILED`. |
 
-A duplicate `payment_id` is **not** an exception: the unique constraint is treated as a retry signal and the service converges on the existing commission without paying twice.
+A duplicate `payment_id` insert is treated as a retry signal (unique constraint) and the service converges on the existing commission without paying twice.
 
-**Retry / mismatch behavior (current code — needs confirmation before change):**
-- If a commission row is `FAILED` (credit failed and no ledger row was found), the next call reuses that row and attempts the credit again. This means a failed credit can be retried.
-- If the same `paymentId` is called again with a **different `agentWalletId` or fee**, current code does **not** reject it: a `COMPLETED`/recovered row is returned as stored, and a `FAILED`/uncredited `PENDING` row is retried using the new arguments while keeping the old stored wallet/fee fields. That is ambiguous.
-- **Proposed safest final behavior (I prefer this; no code changed yet):** reject any retry where `paymentId` exists but normalized `agentWalletId` or `feeAmount` differs with `ConflictException` (`Commission already exists for this payment with different details`). Allow same-input retry for `FAILED`/uncredited `PENDING` rows only. I will change code only after you confirm.
+**Final retry / mismatch behavior (confirmed):**
+- If a commission row exists for `paymentId` and the normalized `agentWalletId` or normalized `feeAmount` differs from the stored row, throw `ConflictException` with message `Commission already exists for this payment with different details`. Fee comparison is by Decimal value after normalization (`"2.5"` and `"2.50"` are the same), not string equality.
+- Same-input retry: `COMPLETED` (or a PENDING row whose COMMISSION ledger entry already exists) returns the stored completed record and never credits again.
+- Same-input retry of `FAILED` or `PENDING`-without-credit uses the **stored** `agentWalletId` and stored `feeAmount`/amount (never the new arguments). It attempts the credit once. If that credit fails again, the row is left `FAILED`, the original error is rethrown, and there is no loop or retry counter.
+- A zero-fee call for an existing row follows the same mismatch check; it returns the existing completed row (or `null` for a non-completed zero-fee case) without creating/crediting.
 
 ### Recorded assumptions
 
