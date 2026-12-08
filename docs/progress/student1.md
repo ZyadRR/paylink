@@ -580,12 +580,17 @@ class CommissionService {
 
 A duplicate `payment_id` is **not** an exception: the unique constraint is treated as a retry signal and the service converges on the existing commission without paying twice.
 
+**Retry / mismatch behavior (current code — needs confirmation before change):**
+- If a commission row is `FAILED` (credit failed and no ledger row was found), the next call reuses that row and attempts the credit again. This means a failed credit can be retried.
+- If the same `paymentId` is called again with a **different `agentWalletId` or fee**, current code does **not** reject it: a `COMPLETED`/recovered row is returned as stored, and a `FAILED`/uncredited `PENDING` row is retried using the new arguments while keeping the old stored wallet/fee fields. That is ambiguous.
+- **Proposed safest final behavior (I prefer this; no code changed yet):** reject any retry where `paymentId` exists but normalized `agentWalletId` or `feeAmount` differs with `ConflictException` (`Commission already exists for this payment with different details`). Allow same-input retry for `FAILED`/uncredited `PENDING` rows only. I will change code only after you confirm.
+
 ### Recorded assumptions
 
 These were PROPOSED or unspecified in the requirements document; they are assumptions, not team decisions:
 
 1. **Rounding:** half-up to two decimal places, in one named function `roundMoneyHalfUpToCents` in `src/fee/domain/rounding.ts`, used by both fee and commission calculations. Requirements Section 7 marks the rounding mode PROPOSED. Decimal.js `ROUND_HALF_UP` is explicit at the call site; no JS float is used.
-2. **Promotion window:** both start and end dates are inclusive; the active promotion overrides every normal rule for that biller, including a zero fee.
+2. **Promotion window and timezone:** promotion `start_date` and `end_date` are compared in UTC (`timestamptz` values). The start and end are **inclusive**, and "end of promotion day" means the configured end timestamp is included (example: `2026-06-30T23:59:59Z` is still active; `2026-07-01T00:00:00Z` is not). Cairo is UTC+2, so Student 2 must pass the payment time as a JavaScript `Date` in UTC/instant form (not local Cairo clock text) and must choose an end timestamp that covers the intended Cairo business day. This is an assumption because the brief does not define timezone/day boundary.
 3. **Payment link:** there is no `payments` table in Phases 1–3. The `creditForPayment` call is taken as Student 2's completion signal, and `payment_id` is a `BIGINT` with a UNIQUE constraint and no FK yet (same approach as Phase 1's deferred FKs). Student 2 must not call it for non-completed payments.
 4. **Seeded promotion:** one historical, inactive WATER promotion is seeded so default fees never change. Tests insert their own active windows.
 5. **Commission rate:** `COMMISSION_RATE` is a decimal fraction (`0.40` = 40%) and defaults to `0.40` when unset. Values outside 0–1 are rejected.
