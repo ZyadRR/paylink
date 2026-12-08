@@ -214,16 +214,36 @@ class WalletService {
 }
 ```
 
-**Errors to expect from Student 2 call sites:**
+**Errors to expect from Student 2 call sites (exception class and exact message):**
 
-| Method | Error | When |
+| Method | Exception | Condition / message |
 | --- | --- | --- |
-| all | `BadRequestException` | missing `userId`, invalid currency code, invalid/zero/negative amount, JS `number` amount, or a `credit` entry type outside `TOPUP`/`COMMISSION`/`FEE_INCOME`. |
-| all wallet methods | `NotFoundException` | unknown `walletId`. |
-| `createWallet` | `ConflictException` | the user already has a wallet. |
-| `hold` | `ConflictException` | `AVAILABLE < amount`. Nothing is written. |
-| `release` / `charge` | `NotFoundException` | unknown `holdId`. |
-| `release` / `charge` | `ConflictException` | the hold exists but is not `ACTIVE` (already `RELEASED` or `CHARGED`). |
+| `createWallet` | `BadRequestException` | Blank user ID: `userId is required`. |
+| `createWallet` | `BadRequestException` | Currency is not a three-letter code: `currency must be a three-letter code such as EGP`. |
+| `createWallet` | `ConflictException` | User already has a wallet: `User already has a wallet`. |
+| `getBalance` | `NotFoundException` | Unknown wallet ID: `Wallet not found`. |
+| `hold` | `NotFoundException` | Unknown wallet ID: `Wallet not found`. |
+| `hold` | `ConflictException` | Available balance is too small: `Insufficient available balance`. No hold or ledger rows are committed. |
+| `release` | `NotFoundException` | Unknown hold ID: `Hold not found`. |
+| `release` | `NotFoundException` | Hold refers to a missing wallet: `Wallet not found`. |
+| `release` | `ConflictException` | Hold is already released: `Hold is RELEASED and cannot be changed again`. |
+| `release` | `ConflictException` | Hold is already charged: `Hold is CHARGED and cannot be changed again`. |
+| `charge` | `NotFoundException` | Unknown hold ID: `Hold not found`. |
+| `charge` | `NotFoundException` | Hold refers to a missing wallet: `Wallet not found`. |
+| `charge` | `ConflictException` | Hold is already released: `Hold is RELEASED and cannot be changed again`. |
+| `charge` | `ConflictException` | Hold is already charged: `Hold is CHARGED and cannot be changed again`. |
+| `credit` | `NotFoundException` | Unknown wallet ID: `Wallet not found`. |
+| `credit` | `BadRequestException` | Unsupported `ref.entryType`: `Credit entry type must be TOPUP, COMMISSION or FEE_INCOME`. |
+| `credit` | `Error` | Repository unexpectedly saves no entry: `Ledger append returned no entry`. |
+| `postEntry` | `NotFoundException` | Unknown wallet ID: `Wallet not found`. |
+| `postEntry` | `Error` | Repository unexpectedly saves no entry: `Ledger append returned no entry`. |
+| `hold`, `credit`, `postEntry` | `BadRequestException` | JavaScript `number`: `Money amount must be a string or Decimal`. Pass a string or `Decimal`. |
+| `hold`, `credit`, `postEntry` | `BadRequestException` | Zero amount: `Money amount must not be zero`. |
+| `hold`, `credit` | `BadRequestException` | Negative amount: `Amount must be greater than zero`. `postEntry` intentionally permits negative signed debit entries. |
+| `hold`, `credit`, `postEntry` | `BadRequestException` | Invalid numeric string: `Money amount must be a valid number`. |
+| `hold`, `credit`, `postEntry` | `BadRequestException` | Non-finite amount: `Money amount must be finite`. |
+| `hold`, `credit`, `postEntry` | `BadRequestException` | More than two decimal places: `Money amount must have at most 2 decimal places`. |
+| `hold`, `credit`, `postEntry` | `BadRequestException` | Absolute amount is at least 10,000,000,000: `Money amount is too large`. |
 
 `Hold` is `{ holdId, walletId, paymentId, amount, status, createdAt, updatedAt }`; `status` is the `HoldStatus` enum (`ACTIVE`, `RELEASED`, `CHARGED`). `amount` and the balance fields are decimal strings with two places.
 
@@ -275,6 +295,10 @@ class WalletService {
 
     `CASCADE` is required because `ledger_entries` and `holds` reference `wallets`; `RESTART IDENTITY` resets the bigserial columns. A dedicated test proves `UPDATE` and `DELETE` are blocked while the same `TRUNCATE` succeeds.
 
+### Known limitations
+
+- The row-level immutability trigger does **not** block `TRUNCATE`. Production database roles must not have `TRUNCATE` permission on `ledger_entries` if truncation must also be prevented. Integration-test cleanup intentionally uses `TRUNCATE`.
+
 ### Verification (real Postgres 16)
 
 Run from `backend/` with `DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink`:
@@ -288,13 +312,18 @@ npm run build
 
 Results:
 
-- `npm run lint` — passed, no warnings.
-- `npm run test:cov` — 5 suites, 52 tests passed; 80.95% statements, 80.82% lines (threshold 70%). The TypeORM transaction runner is exercised by the integration suite, not the unit suite.
-- `npm run test:integration` — 2 suites, 8 tests passed against real Postgres.
+- `npm run lint` — passed with no warnings.
+- `npm run test:cov` — 5 suites, 54 tests passed; 96.39% statements, 86.06% branches, 100% functions, 96.19% lines. `typeorm-wallet-transaction.runner.ts` is intentionally excluded from unit coverage with a comment in `jest.config.ts`: its PostgreSQL transaction/row-lock behavior is exercised by `test:integration`, whose coverage is a separate Jest run and is not merged.
+- `npm run test:integration` — 2 suites, 11 tests passed against real Postgres.
 - `npm run build` — passed.
 - Migration cycle — `run`, `undoLastMigration`, `run` again; `holds` and `trg_ledger_entries_immutable` disappear on down and return on up.
-- Trigger behaviour — `UPDATE "ledger_entries"` and `DELETE FROM "ledger_entries"` both fail with an `append-only` error; `TRUNCATE` succeeds.
-- Concurrency — two concurrent `hold`s of 80.00 against 100.00 produce exactly one fulfilled and one `ConflictException`; final balance `available 20.00`, `held 80.00`, one ACTIVE hold, three ledger rows (top-up + the hold's two rows).
+- Trigger behaviour — `UPDATE "ledger_entries"` and `DELETE FROM "ledger_entries"` both fail with an `append-only` error; `TRUNCATE` succeeds (see Known limitations).
+- Deterministic wallet-lock check — a real Postgres transaction holds `wallets.wallet_id FOR UPDATE`; a competing `hold()` is verified in `pg_stat_activity` waiting on its own `SELECT ... FROM wallets ... FOR UPDATE` after 300 ms. Releasing the first transaction allows the hold to finish and yields `available 90.00`, `held 10.00`.
+- Two concurrent holds of 80.00 against 100.00 produce exactly one fulfilled and one `ConflictException`; final balance is `available 20.00`, `held 80.00`.
+- Ten concurrent holds of 10.00 against 50.00 produce exactly five successes/five conflicts, five ACTIVE holds and no overdraft.
+- Two releases of the same hold are synchronized behind a real wallet-row lock: exactly one succeeds, the other gets `ConflictException`, and exactly two `RELEASE` rows (one pair) are written.
+- Regression experiments — removing the wallet `FOR UPDATE` made the wallet-lock test fail because no wait on the wallet query occurred (even though the hold insert FK waited). Using the pre-lock hold snapshot in `release()` instead of `lockHold()` made both releases succeed; the test also asserts the ledger contains only one release pair. Both temporary changes were restored; the tests pass with current code.
+- Number-input regression test — temporarily coercing numbers to strings made the new `hold()` and `credit()` tests fail; the change was restored and the tests pass.
 
 ### Exact change Student 4 must make to `ci.yml`
 
@@ -351,7 +380,9 @@ Notes for Student 4:
    Red because of assertions, not module resolution: empty service methods, a stubbed transaction runner and a placeholder `balances` made the new unit tests fail (16 failures) and the real-Postgres integration tests fail (8 failures) while the project still compiled.
 2. `2290b87` — `FR-05: implement wallet holds, release, charge and credit`
    Green unit and integration suites.
-3. Cleanup commit — this documentation update (service interface for Student 2 and the CI instructions for Student 4).
+3. `3fa94d1` — `FR-05: document wallet holds interface and CI integration setup` (initial Student 2 interface and Student 4 CI instructions).
+4. `9be1843` — `test: harden wallet concurrency and amount coverage` (deterministic real-Postgres wallet-lock and concurrent-release tests, ten-way hold contention, plus direct number-input tests for `hold` and `credit`).
+5. Follow-up cleanup — document exact exception messages and the `TRUNCATE` limitation; exclude the PostgreSQL-only transaction runner from the unit coverage denominator with an explanatory Jest config comment.
 
 ### Remaining follow-ups
 

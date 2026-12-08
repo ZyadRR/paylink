@@ -25,6 +25,8 @@ const config: Config = {
     '!**/main.ts',
     '!**/*.module.ts',
     '!**/migrations/**',
+    // Real DataSource transaction/row-lock behavior is covered in test:integration.
+    '!**/typeorm-wallet-transaction.runner.ts',
     '!**/*.entity.ts',
     '!**/*.tokens.ts',
     '!**/data-source.ts',
