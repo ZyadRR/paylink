@@ -384,10 +384,92 @@ Notes for Student 4:
 4. `9be1843` — `test: harden wallet concurrency and amount coverage` (deterministic real-Postgres wallet-lock and concurrent-release tests, ten-way hold contention, plus direct number-input tests for `hold` and `credit`).
 5. Follow-up cleanup — document exact exception messages and the `TRUNCATE` limitation; exclude the PostgreSQL-only transaction runner from the unit coverage denominator with an explanatory Jest config comment.
 
-### Remaining follow-ups
+### Remaining follow-ups after Phase 2
 
-- No HTTP endpoints or DTO validation yet; payment IDs reaching `hold` must already be numeric bigint strings.
-- `credit` is a service primitive; the top-up/payment flows that call it are later phases.
+- At Phase 2 completion there were no HTTP endpoints. Phase 3 now adds registration/login, verification, wallet balance/history and simulated top-up endpoints; payment/hold endpoints remain later work.
 - `sum` is retained on `LedgerRepository` but is no longer used by `getBalance`; remove it in a later cleanup if nothing else needs it.
-- `payment_id`, `topup_id`, `commission_id` and `hold_id` still have no foreign keys because their tables do not exist yet.
-- Fees, limits, audit log and refunds remain later phases.
+- `payment_id`, `refund_request_id`, `commission_id` and `hold_id` still have no foreign keys because those tables do not exist yet. Phase 3 adds the top-up FK.
+- Fees, limits, audit log, refunds and Payments remain out of the Phase 3 scope.
+
+---
+
+## Phase 3 — Accounts, authentication, wallet reads and top-ups (FR-1 to FR-4)
+
+**Status:** implementation and real-Postgres integration tests complete.
+
+**Branch:** `feature/fr-01-accounts-topup`
+
+### Confirmed decisions
+
+- Passwords are hashed with Argon2id and never returned in API responses.
+- JWT access tokens last one hour; `JWT_SECRET` is required from the environment. `backend/.env.example` contains placeholders only.
+- Registration requires `fullName`, `email`, `phone` and `password`, always assigns `CUSTOMER`, and creates the EGP wallet. Email is trimmed/lowercased; duplicate registration returns `ConflictException`.
+- SUPPORT or ADMIN can approve BASIC → VERIFIED. Repeating approval is idempotent. Only `verification_level` changes here; daily-limit values/rules are owned by Student 2.
+- Top-ups use `SIMULATED_CARD`. A `PENDING` `top_ups` row is created, `WalletService.credit` writes the ledger row with the matching `topup_id`, then the row becomes `SUCCEEDED`; a credit error marks it `FAILED`. The ledger’s `topup_id` has a foreign key to `top_ups`.
+- The current `WalletService.credit` owns its transaction, so the top-up status row and credit are not one shared transaction. A process interruption can leave a `PENDING` row; reconciliation/retry behavior is not added in this phase.
+
+### REST endpoints
+
+| Method | Path | Access | Behavior |
+| --- | --- | --- | --- |
+| `POST` | `/auth/register` | Public | Creates BASIC CUSTOMER + EGP wallet; response includes a sanitized `user` and wallet ID/currency. |
+| `POST` | `/auth/login` | Public | Verifies Argon2id password and returns a one-hour JWT. Invalid credentials return the same unauthorized error. |
+| `PATCH` | `/accounts/:userId/verification` | SUPPORT or ADMIN | Accepts `{ "verificationLevel": "VERIFIED" }`; no limit values are stored here. |
+| `GET` | `/wallets/me/balance` | Bearer JWT | Returns available, held and total for the authenticated subject’s wallet only. |
+| `GET` | `/wallets/me/transactions` | Bearer JWT | Returns that wallet’s chronological ledger entries only. |
+| `POST` | `/wallets/me/top-ups` | Bearer JWT | Accepts string `amount` and `method: "SIMULATED_CARD"`; credits through `WalletService.credit`. |
+
+DTOs use `class-validator`; global validation rejects unexpected fields. Swagger/OpenAPI is served at `/docs` and documents bearer authentication.
+
+### Reusable authentication imports for Students 2, 3 and 4
+
+The reusable auth API is exported from `src/auth/index.ts`. From a sibling `src/<module>/` file, import:
+
+```ts
+import { UseGuards } from '@nestjs/common';
+import {
+  CurrentUser,
+  JwtAuthGuard,
+  Roles,
+  RolesGuard,
+  UserRole,
+  type AuthenticatedUser,
+} from '../auth';
+```
+
+For any authenticated endpoint:
+
+```ts
+@UseGuards(JwtAuthGuard)
+handler(@CurrentUser() user: AuthenticatedUser) { /* user.userId, user.role */ }
+```
+
+For a role-restricted endpoint:
+
+```ts
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.SUPPORT, UserRole.ADMIN)
+```
+
+Use the relative import appropriate to the file location if it is not directly under `src/<module>/`. Registration always creates CUSTOMER; no client-supplied role is trusted. The reusable `UserRole` values are `CUSTOMER`, `AGENT`, `SUPPORT`, and `ADMIN`.
+
+### Top-up schema and migration
+
+A new migration `1796688000000-CreateTopUps.ts` creates `top_ups` with `topup_id`, `wallet_id`, decimal `amount`, `method`, `status`, and timestamps, plus checks/FKs/indexes. It adds `fk_ledger_entries_topup_id` to the existing nullable `ledger_entries.topup_id`. The Phase 1 and Phase 2 migration files were not edited.
+
+### Known limitations
+
+- Top-up is simulated-card only; the agent-assisted alternative in FR-4 is not implemented.
+- The requirements acceptance criterion for FR-2 mentions a 30,000 EGP verified daily limit. Per the agreed scope, this implementation stores only VERIFIED; Student 2 owns limit enforcement/configuration.
+- No fees, payment lifecycle/Payments, limits, refunds, audit log, biller integrations or notifications were started.
+
+### Phase 3 TDD and verification
+
+- `991bd19` — red integration tests and required dependencies. Red output was assertion-level: five expected HTTP statuses failed against the pre-Phase-3 app; there were zero `Cannot find module` failures.
+- `9ab4e9f` — green implementation, service/guard tests, new top-up migration and real-Postgres integration coverage.
+- `npm run lint` — passed with no warnings.
+- `npm run test:cov` — 10 suites and 80 tests passed; 96.51% statements, 83.85% branches, 100% functions, 96.28% lines.
+- The unit coverage config excludes controllers, DTOs, decorator barrels, enum declarations and the PostgreSQL-only transaction runner with comments: HTTP behavior is tested in the separate integration suite, while enums/metadata have no domain behavior to measure. Integration coverage is not merged into the unit report.
+- `npm run test:integration` — 3 suites and 16 tests passed against real Postgres, including register → login → top-up → balance/history, authorization isolation, role-gated verification, top-up/ledger linkage, and up/down/up of the new migration.
+- `npm run build` — passed.
+- `npm run migration:show` — `[X] CreateWalletLedger1796515200000`, `[X] CreateWalletHolds1796601600000`, `[X] CreateTopUps1796688000000`.

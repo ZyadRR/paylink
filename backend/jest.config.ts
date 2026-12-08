@@ -25,6 +25,13 @@ const config: Config = {
     '!**/main.ts',
     '!**/*.module.ts',
     '!**/migrations/**',
+    // HTTP wiring is behavior-tested by test:integration, not merged into unit coverage.
+    '!**/*.controller.ts',
+    '!**/dto/**',
+    '!**/*.decorator.ts',
+    '!**/index.ts',
+    // Enum declarations have no domain behavior to measure.
+    '!**/*.enum.ts',
     // Real DataSource transaction/row-lock behavior is covered in test:integration.
     '!**/typeorm-wallet-transaction.runner.ts',
     '!**/*.entity.ts',

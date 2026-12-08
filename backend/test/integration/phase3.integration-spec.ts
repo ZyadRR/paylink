@@ -75,6 +75,8 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
       .expect(200);
 
     expect(response.body.accessToken).toEqual(expect.any(String));
+    expect(response.body.user.password).toBeUndefined();
+    expect(response.body.user.passwordHash).toBeUndefined();
     return response.body.accessToken as string;
   }
 
