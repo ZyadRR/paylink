@@ -12,6 +12,8 @@ import { Promotion } from '../entities/promotion.entity';
 
 @Injectable()
 export class TypeOrmFeeRulesRepository implements FeeRulesRepository {
+  private readonly staleCache = new Map<string, Awaited<ReturnType<TypeOrmFeeRulesRepository['loadRule']>>>();
+
   constructor(
     @InjectRepository(FeeRule)
     private readonly rules: Repository<FeeRule>,
@@ -22,6 +24,13 @@ export class TypeOrmFeeRulesRepository implements FeeRulesRepository {
   ) {}
 
   async findActiveRule(serviceType: ServiceType) {
+    if (!this.staleCache.has(serviceType)) {
+      this.staleCache.set(serviceType, await this.loadRule(serviceType));
+    }
+    return this.staleCache.get(serviceType) ?? null;
+  }
+
+  private async loadRule(serviceType: ServiceType) {
     const rule = await this.rules.findOne({
       where: { serviceType, active: true },
     });

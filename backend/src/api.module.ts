@@ -8,6 +8,8 @@ import { AuthModule } from './auth/auth.module';
 import { CommissionModule } from './commission/commission.module';
 import { FeeModule } from './fee/fee.module';
 import { LimitModule } from './limit/limit.module';
+import { RefundRequestsController } from './refund-requests/refund-requests.controller';
+import { RefundRequestsModule } from './refund-requests/refund-requests.module';
 import { TopUpModule } from './wallet/top-up.module';
 import { WalletModule } from './wallet/wallet.module';
 import { WalletsController } from './wallet/wallets.controller';
@@ -23,7 +25,13 @@ import { WalletsController } from './wallet/wallets.controller';
     AuditModule,
     LimitModule,
     AdminConfigModule,
+    RefundRequestsModule,
   ],
-  controllers: [AccountsController, WalletsController, AdminConfigController],
+  controllers: [
+    AccountsController,
+    WalletsController,
+    AdminConfigController,
+    RefundRequestsController,
+  ],
 })
 export class ApiModule {}
