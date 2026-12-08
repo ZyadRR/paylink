@@ -15,8 +15,19 @@ export class TopUp {
   @PrimaryGeneratedColumn({ type: 'bigint', name: 'topup_id' })
   topUpId!: string;
 
+  @Column({ name: 'user_id', type: 'bigint' })
+  userId!: string;
+
   @Column({ name: 'wallet_id', type: 'bigint' })
   walletId!: string;
+
+  @Column({
+    name: 'idempotency_key',
+    type: 'varchar',
+    length: 128,
+    nullable: true,
+  })
+  idempotencyKey!: string | null;
 
   @Column({ type: 'numeric', precision: 12, scale: 2 })
   amount!: string;

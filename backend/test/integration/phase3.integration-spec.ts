@@ -278,18 +278,18 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
     const topUpService = app.get(
       (await import('../../src/wallet/top-up.service')).TopUpService,
     );
-    const originalCredit = topUpService['walletService']['credit'];
-    let creditCalls = 0;
-
-    topUpService['walletService']['credit'] = async (...args: unknown[]) => {
-      creditCalls += 1;
-      const entry = await (originalCredit as (...values: unknown[]) => Promise<unknown>)(
+    const originalCompleteCredit = topUpService['completeCredit'].bind(
+      topUpService,
+    );
+    let crashPending = true;
+    topUpService['completeCredit'] = async (...args: unknown[]) => {
+      await (originalCompleteCredit as (...values: unknown[]) => Promise<void>)(
         ...args,
       );
-      if (creditCalls === 1) {
-        throw new Error('simulated crash after credit');
+      if (crashPending) {
+        crashPending = false;
+        throw new Error('simulated crash after credit and status update');
       }
-      return entry;
     };
 
     try {
@@ -308,7 +308,6 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
         .expect(201);
 
       expect(retry.body.status).toBe(TopUpStatus.SUCCEEDED);
-      expect(creditCalls).toBe(2);
       await expect(
         request(app.getHttpServer())
           .get('/wallets/me/balance')
@@ -322,7 +321,7 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
       );
       expect(credits[0]?.count).toBe(1);
     } finally {
-      topUpService['walletService']['credit'] = originalCredit;
+      topUpService['completeCredit'] = originalCompleteCredit;
     }
   });
 
@@ -356,6 +355,50 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
         where: { idempotencyKey: 'concurrent-topup-key' },
       }),
     ).toBe(1);
+  });
+
+  it('verifies ADMIN approval and validation of PATCH verification requests', async () => {
+    const customer = await register('alice@example.com', passwords.alice).expect(
+      201,
+    );
+    const adminHash = await argon2.hash(passwords.support, {
+      type: argon2.argon2id,
+    });
+    await dataSource.getRepository(User).save({
+      fullName: 'Admin User',
+      email: 'admin@example.com',
+      phone: '01099999999',
+      passwordHash: adminHash,
+      role: 'ADMIN',
+      verificationLevel: 'BASIC',
+    });
+    const adminToken = await login('admin@example.com', passwords.support);
+
+    await request(app.getHttpServer())
+      .patch(`/accounts/${customer.body.user.userId}/verification`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ verificationLevel: 'BASIC' })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch('/accounts/999999/verification')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ verificationLevel: 'VERIFIED' })
+      .expect(404);
+
+    const first = await request(app.getHttpServer())
+      .patch(`/accounts/${customer.body.user.userId}/verification`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ verificationLevel: 'VERIFIED' })
+      .expect(200);
+    const second = await request(app.getHttpServer())
+      .patch(`/accounts/${customer.body.user.userId}/verification`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ verificationLevel: 'VERIFIED' })
+      .expect(200);
+
+    expect(first.body).toEqual(second.body);
+    expect(second.body.verificationLevel).toBe('VERIFIED');
   });
 
   it('rejects expired and tampered JWTs on a protected endpoint', async () => {

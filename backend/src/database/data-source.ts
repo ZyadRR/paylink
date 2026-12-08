@@ -9,6 +9,7 @@ import { Wallet } from '../wallet/entities/wallet.entity';
 import { CreateWalletLedger1796515200000 } from './migrations/1796515200000-CreateWalletLedger';
 import { CreateWalletHolds1796601600000 } from './migrations/1796601600000-CreateWalletHolds';
 import { CreateTopUps1796688000000 } from './migrations/1796688000000-CreateTopUps';
+import { HardenTopUps1796774400000 } from './migrations/1796774400000-HardenTopUps';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -24,6 +25,7 @@ export default new DataSource({
     CreateWalletLedger1796515200000,
     CreateWalletHolds1796601600000,
     CreateTopUps1796688000000,
+    HardenTopUps1796774400000,
   ],
   synchronize: false,
 });

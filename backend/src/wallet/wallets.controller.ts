@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -57,7 +58,11 @@ export class WalletsController {
   simulateTopUp(
     @CurrentUser() user: AuthenticatedUser,
     @Body() input: CreateTopUpDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.topUps.simulateForUser(user.userId, input);
+    return this.topUps.simulateForUser(user.userId, {
+      ...input,
+      idempotencyKey,
+    });
   }
 }
