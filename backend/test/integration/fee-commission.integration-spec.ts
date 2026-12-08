@@ -92,7 +92,6 @@ class IntegrationFeeRulesRepository implements FeeRulesRepository {
 
 class IntegrationCommissionRepository implements CommissionRepository {
   private readonly records = new Map<string, CommissionRecord>();
-  private nextId = 1;
 
   constructor(private readonly dataSource: DataSource) {}
 
@@ -101,8 +100,14 @@ class IntegrationCommissionRepository implements CommissionRepository {
   }
 
   async createPending(input: NewCommission): Promise<CommissionRecord> {
+    const rows = await this.dataSource.query(
+      `INSERT INTO "commissions"
+        ("payment_id", "agent_wallet_id", "fee_amount", "amount", "status")
+       VALUES ($1, $2, $3, $4, 'PENDING') RETURNING "commission_id"`,
+      [input.paymentId, input.agentWalletId, input.feeAmount, input.amount],
+    );
     const record: CommissionRecord = {
-      commissionId: String(this.nextId++),
+      commissionId: String(rows[0].commission_id),
       ...input,
       status: CommissionStatus.PENDING,
     };
@@ -111,6 +116,11 @@ class IntegrationCommissionRepository implements CommissionRepository {
   }
 
   async save(record: CommissionRecord): Promise<CommissionRecord> {
+    await this.dataSource.query(
+      `UPDATE "commissions" SET "status" = $2, "amount" = $3, "updated_at" = now()
+       WHERE "commission_id" = $1`,
+      [record.commissionId, record.status, record.amount],
+    );
     this.records.set(record.paymentId, record);
     return record;
   }
@@ -158,8 +168,10 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
 
   beforeEach(async () => {
     await dataSource.query(
-      'TRUNCATE TABLE "ledger_entries", "top_ups", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
+      'TRUNCATE TABLE "ledger_entries", "commissions", "top_ups", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
     );
+    // Promotions are seeded config data, so remove only test-inserted rows.
+    await dataSource.query('DELETE FROM "promotions"');
     feeRepository = new IntegrationFeeRulesRepository();
     commissionRepository = new IntegrationCommissionRepository(dataSource);
     feeService = new FeeService(feeRepository);
@@ -219,7 +231,7 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
     const agentWalletId = await createWallet();
 
     const result = await commissionService.creditForPayment(
-      'pay-1001',
+      '1001',
       agentWalletId,
       '2.50',
     );
@@ -235,15 +247,15 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
     expect(entries[0]).toMatchObject({
       amount: '1.00',
       commissionId: result?.commissionId,
-      paymentId: 'pay-1001',
+      paymentId: '1001',
     });
   });
 
   it('never credits twice when the same payment is retried', async () => {
     const agentWalletId = await createWallet();
 
-    await commissionService.creditForPayment('pay-1002', agentWalletId, '2.50');
-    await commissionService.creditForPayment('pay-1002', agentWalletId, '2.50');
+    await commissionService.creditForPayment('1002', agentWalletId, '2.50');
+    await commissionService.creditForPayment('1002', agentWalletId, '2.50');
 
     const entries = await dataSource.getRepository(LedgerEntry).find({
       where: { walletId: agentWalletId, entryType: LedgerEntryType.COMMISSION },
@@ -257,7 +269,7 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
     const agentWalletId = await createWallet();
 
     const result = await commissionService.creditForPayment(
-      'pay-1003',
+      '1003',
       agentWalletId,
       '0.00',
     );
@@ -267,5 +279,87 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
       where: { walletId: agentWalletId, entryType: LedgerEntryType.COMMISSION },
     });
     expect(entries).toHaveLength(0);
+  });
+
+  it('reads seeded fee rules from the database rather than from code', async () => {
+    const dbFeeService = app.get(FeeService);
+    const date = new Date('2026-06-15T12:00:00Z');
+
+    await expect(
+      dbFeeService.calculate(ServiceType.ELECTRICITY, '199.99', date),
+    ).resolves.toMatchObject({ fee: '2.50', promotion: false });
+    await expect(
+      dbFeeService.calculate(ServiceType.WATER, '10.00', date),
+    ).resolves.toMatchObject({ fee: '2.50' });
+    await expect(
+      dbFeeService.calculate(ServiceType.MOBILE_TOPUP, '33.33', date),
+    ).resolves.toMatchObject({ fee: '1.00' });
+    await expect(
+      dbFeeService.calculate(ServiceType.INTERNET, '200.01', date),
+    ).resolves.toMatchObject({ fee: '4.00' });
+  });
+
+  it('uses an active promotion row from the database to zero a fee', async () => {
+    await dataSource.query(`
+      INSERT INTO "promotions"
+        ("service_type", "fee_amount", "start_date", "end_date", "active")
+      VALUES
+        ('ELECTRICITY', 0.00, '2026-06-01T00:00:00Z', '2026-06-30T23:59:59Z', TRUE)
+    `);
+
+    const result = await app
+      .get(FeeService)
+      .calculate(
+        ServiceType.ELECTRICITY,
+        '199.99',
+        new Date('2026-06-15T12:00:00Z'),
+      );
+    expect(result).toMatchObject({ fee: '0.00', promotion: true });
+  });
+
+  it('rejects a second commission row for the same payment at the database level', async () => {
+    const agentWalletId = await createWallet();
+    const insert = () =>
+      dataSource.query(
+        `INSERT INTO "commissions"
+          ("payment_id", "agent_wallet_id", "fee_amount", "amount", "status")
+         VALUES ($1, $2, '2.50', '1.00', 'COMPLETED')`,
+        ['555001', agentWalletId],
+      );
+
+    await insert();
+    await expect(insert()).rejects.toThrow(
+      /duplicate key|uq_commissions_payment_id/,
+    );
+  });
+
+  it('recovers a lost commission status update without paying twice', async () => {
+    const agentWalletId = await createWallet();
+    const realService = app.get(CommissionService);
+
+    const first = await realService.creditForPayment(
+      '2001',
+      agentWalletId,
+      '2.50',
+    );
+    await dataSource.query(
+      `UPDATE "commissions" SET "status" = 'PENDING' WHERE "commission_id" = $1`,
+      [first?.commissionId],
+    );
+
+    const retry = await realService.creditForPayment(
+      '2001',
+      agentWalletId,
+      '2.50',
+    );
+    expect(retry).toMatchObject({
+      commissionId: first?.commissionId,
+      status: CommissionStatus.COMPLETED,
+    });
+
+    const entries = await dataSource.getRepository(LedgerEntry).find({
+      where: { walletId: agentWalletId, entryType: LedgerEntryType.COMMISSION },
+    });
+    expect(entries).toHaveLength(1);
   });
 });

@@ -37,8 +37,16 @@ describe('database migrations (Postgres integration)', () => {
     );
     expect(topUpForeignKeyBefore).toHaveLength(1);
 
-    await dataSource.undoLastMigration();
-    await dataSource.undoLastMigration();
+    // Undo until top_ups is gone; new migrations must not change this contract.
+    for (let remaining = dataSource.migrations.length; remaining > 0; remaining -= 1) {
+      const topUps = await dataSource.query(
+        `SELECT to_regclass('public.top_ups') AS name`,
+      );
+      if (topUps[0]?.name === null) {
+        break;
+      }
+      await dataSource.undoLastMigration();
+    }
 
     const topUpsAfterDown = await dataSource.query(
       `SELECT to_regclass('public.top_ups') AS name`,
