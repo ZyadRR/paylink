@@ -2,6 +2,10 @@ import 'dotenv/config';
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { User } from '../accounts/entities/user.entity';
+import { Commission } from '../commission/entities/commission.entity';
+import { FeeRule } from '../fee/entities/fee-rule.entity';
+import { FeeRuleTier } from '../fee/entities/fee-rule-tier.entity';
+import { Promotion } from '../fee/entities/promotion.entity';
 import { Hold } from '../wallet/entities/hold.entity';
 import { LedgerEntry } from '../wallet/entities/ledger-entry.entity';
 import { TopUp } from '../wallet/entities/top-up.entity';
@@ -10,6 +14,7 @@ import { CreateWalletLedger1796515200000 } from './migrations/1796515200000-Crea
 import { CreateWalletHolds1796601600000 } from './migrations/1796601600000-CreateWalletHolds';
 import { CreateTopUps1796688000000 } from './migrations/1796688000000-CreateTopUps';
 import { HardenTopUps1796774400000 } from './migrations/1796774400000-HardenTopUps';
+import { CreateFeeRulesAndCommissions1796889600000 } from './migrations/1796889600000-CreateFeeRulesAndCommissions';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -20,12 +25,23 @@ if (!databaseUrl) {
 export default new DataSource({
   type: 'postgres',
   url: databaseUrl,
-  entities: [User, Wallet, LedgerEntry, Hold, TopUp],
+  entities: [
+    User,
+    Wallet,
+    LedgerEntry,
+    Hold,
+    TopUp,
+    FeeRule,
+    FeeRuleTier,
+    Promotion,
+    Commission,
+  ],
   migrations: [
     CreateWalletLedger1796515200000,
     CreateWalletHolds1796601600000,
     CreateTopUps1796688000000,
     HardenTopUps1796774400000,
+    CreateFeeRulesAndCommissions1796889600000,
   ],
   synchronize: false,
 });
