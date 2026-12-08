@@ -1,10 +1,14 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import argon2 from 'argon2';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { User } from '../../src/accounts/entities/user.entity';
+import { TopUpMethod } from '../../src/wallet/domain/top-up-method.enum';
+import { TopUpStatus } from '../../src/wallet/domain/top-up-status.enum';
+import { TopUp } from '../../src/wallet/entities/top-up.entity';
 import { Wallet } from '../../src/wallet/entities/wallet.entity';
 import {
   createIntegrationDataSource,
@@ -53,7 +57,7 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
 
   beforeEach(async () => {
     await dataSource.query(
-      'TRUNCATE TABLE "ledger_entries", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
+      'TRUNCATE TABLE "ledger_entries", "top_ups", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
     );
   });
 
@@ -235,6 +239,156 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
       'SUCCEEDED',
       'SUCCEEDED',
     ]);
+  });
+
+  it('returns the same top-up result for a repeated idempotency key without crediting twice', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    const token = await login('alice@example.com', passwords.alice);
+
+    const first = await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'topup-retry-key')
+      .send({ amount: '30.00', method: TopUpMethod.SIMULATED_CARD })
+      .expect(201);
+    const second = await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'topup-retry-key')
+      .send({ amount: '30.00', method: TopUpMethod.SIMULATED_CARD })
+      .expect(201);
+
+    expect(second.body).toEqual(first.body);
+    await expect(
+      request(app.getHttpServer())
+        .get('/wallets/me/balance')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200),
+    ).resolves.toMatchObject({ body: { available: '30.00' } });
+    expect(
+      await dataSource.getRepository(TopUp).count({
+        where: { idempotencyKey: 'topup-retry-key' },
+      }),
+    ).toBe(1);
+  });
+
+  it('recovers a PENDING top-up after a simulated crash and does not credit twice', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    const token = await login('alice@example.com', passwords.alice);
+    const topUpService = app.get(
+      (await import('../../src/wallet/top-up.service')).TopUpService,
+    );
+    const originalCredit = topUpService['walletService']['credit'];
+    let creditCalls = 0;
+
+    topUpService['walletService']['credit'] = async (...args: unknown[]) => {
+      creditCalls += 1;
+      const entry = await (originalCredit as (...values: unknown[]) => Promise<unknown>)(
+        ...args,
+      );
+      if (creditCalls === 1) {
+        throw new Error('simulated crash after credit');
+      }
+      return entry;
+    };
+
+    try {
+      await request(app.getHttpServer())
+        .post('/wallets/me/top-ups')
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', 'crash-recovery-key')
+        .send({ amount: '15.00', method: TopUpMethod.SIMULATED_CARD })
+        .expect(500);
+
+      const retry = await request(app.getHttpServer())
+        .post('/wallets/me/top-ups')
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', 'crash-recovery-key')
+        .send({ amount: '15.00', method: TopUpMethod.SIMULATED_CARD })
+        .expect(201);
+
+      expect(retry.body.status).toBe(TopUpStatus.SUCCEEDED);
+      expect(creditCalls).toBe(2);
+      await expect(
+        request(app.getHttpServer())
+          .get('/wallets/me/balance')
+          .set('Authorization', `Bearer ${token}`)
+          .expect(200),
+      ).resolves.toMatchObject({ body: { available: '15.00', held: '0.00' } });
+      const credits = await dataSource.query(
+        `SELECT count(*)::int AS count
+         FROM ledger_entries
+         WHERE entry_type = 'TOPUP'`,
+      );
+      expect(credits[0]?.count).toBe(1);
+    } finally {
+      topUpService['walletService']['credit'] = originalCredit;
+    }
+  });
+
+  it('credits only once when two same-key top-ups are submitted concurrently', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    const token = await login('alice@example.com', passwords.alice);
+
+    const results = await Promise.allSettled(
+      [0, 1].map(() =>
+        request(app.getHttpServer())
+          .post('/wallets/me/top-ups')
+          .set('Authorization', `Bearer ${token}`)
+          .set('Idempotency-Key', 'concurrent-topup-key')
+          .send({ amount: '20.00', method: TopUpMethod.SIMULATED_CARD }),
+      ),
+    );
+
+    expect(results.every((result) => result.status === 'fulfilled')).toBe(true);
+    const statuses = results.map(
+      (result) => (result as PromiseFulfilledResult<{ status: number }>).value.status,
+    );
+    expect(statuses).toEqual([201, 201]);
+    await expect(
+      request(app.getHttpServer())
+        .get('/wallets/me/balance')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200),
+    ).resolves.toMatchObject({ body: { available: '20.00' } });
+    expect(
+      await dataSource.getRepository(TopUp).count({
+        where: { idempotencyKey: 'concurrent-topup-key' },
+      }),
+    ).toBe(1);
+  });
+
+  it('rejects expired and tampered JWTs on a protected endpoint', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    const token = await login('alice@example.com', passwords.alice);
+    const jwt = app.get(JwtService);
+    const claims = { sub: '1', role: 'CUSTOMER' };
+    const expiredToken = await jwt.signAsync(claims, { expiresIn: -1 });
+    const parts = token.split('.');
+    parts[1] = Buffer.from(
+      JSON.stringify({ sub: '1', role: 'ADMIN' }),
+    ).toString('base64url');
+
+    await request(app.getHttpServer())
+      .get('/wallets/me/balance')
+      .set('Authorization', `Bearer ${expiredToken}`)
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/wallets/me/balance')
+      .set('Authorization', `Bearer ${parts.join('.')}`)
+      .expect(401);
+  });
+
+  it('configures the JWT lifetime with JWT_EXPIRES_IN', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    const token = await login('alice@example.com', passwords.alice);
+    const claims = JSON.parse(
+      Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as { iat: number; exp: number };
+    const lifetime = process.env.JWT_EXPIRES_IN ?? '1h';
+    const expectedSeconds = lifetime === '2h' ? 7200 : 3600;
+
+    expect(claims.exp - claims.iat).toBe(expectedSeconds);
   });
 
   it('validates request DTOs, requires authentication, and publishes OpenAPI routes', async () => {
