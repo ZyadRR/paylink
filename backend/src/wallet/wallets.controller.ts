@@ -61,7 +61,8 @@ export class WalletsController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.topUps.simulateForUser(user.userId, {
-      ...input,
+      amount: input.amount,
+      method: input.method,
       idempotencyKey,
     });
   }

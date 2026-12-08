@@ -38,6 +38,7 @@ describe('database migrations (Postgres integration)', () => {
     expect(topUpForeignKeyBefore).toHaveLength(1);
 
     await dataSource.undoLastMigration();
+    await dataSource.undoLastMigration();
 
     const topUpsAfterDown = await dataSource.query(
       `SELECT to_regclass('public.top_ups') AS name`,

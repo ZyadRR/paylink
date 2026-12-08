@@ -59,7 +59,11 @@ describe('WalletService (Postgres integration)', () => {
   });
 
   async function fund(amount: string): Promise<void> {
+    const wallet = await dataSource.getRepository(Wallet).findOneByOrFail({
+      walletId,
+    });
     const topUp = await dataSource.getRepository(TopUp).save({
+      userId: wallet.userId,
       walletId,
       amount,
       method: TopUpMethod.SIMULATED_CARD,
