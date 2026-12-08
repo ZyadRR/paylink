@@ -499,3 +499,147 @@ npm run seed:user
 - `npm run test:integration` — 3 suites and 18 tests passed against real Postgres, including register → login → top-up → balance/history, authorization isolation, role-gated verification, ADMIN/BASIC/unknown/repeated verification PATCH, expired/tampered JWTs, same-key retry, crash recovery and concurrent same-key top-ups.
 - `npm run build` — passed.
 - `npm run migration:show` — includes `CreateWalletLedger1796515200000`, `CreateWalletHolds1796601600000`, `CreateTopUps1796688000000` and `HardenTopUps1796774400000`.
+
+---
+
+## Phase 4 — Fees, promotions and agent commission (FR-16, FR-17)
+
+**Status:** implementation, Strategy refactor and real-Postgres integration tests complete.
+
+**Branch:** `feature/fr-16-fees-commission` (created from Phase 3 HEAD `7679693`). No Phase 4 work was committed to `feature/fr-01-accounts-topup`. The untracked `docs/PayLink_Requirements_Humanized.md` was read for FR-16, FR-17, Sections 6 and 7, and was never committed.
+
+### Scope
+
+- `FeeService.calculate(serviceType, amount, date)` — fixed, percentage-with-minimum, tiered and promotion strategies.
+- `CommissionService.creditForPayment(paymentId, agentWalletId, fee)` — 40% of the **service fee**, credited through `WalletService.credit` with entry type `COMMISSION` when payment completes.
+- New migration `1796889600000-CreateFeeRulesAndCommissions.ts`: `fee_rules`, `fee_rule_tiers`, `promotions`, `commissions`, seeded rules/tiers, a UNIQUE constraint on `commissions.payment_id`, a FK from `ledger_entries.commission_id` to `commissions`, and a partial unique index on `ledger_entries(commission_id)` where the entry type is `COMMISSION`.
+- `COMMISSION_RATE` added to `backend/.env.example`.
+
+Not implemented (deliberately out of scope): limits, admin editing endpoints, audit log, refunds, payments endpoints, biller integrations.
+
+### Interface for Student 2
+
+```ts
+// src/fee/fee.service.ts — async because the rules live in the database (FR-24)
+interface FeeCalculation {
+  serviceType: ServiceType; // ELECTRICITY | WATER | MOBILE_TOPUP | INTERNET
+  fee: string;              // "2.50", always two decimals
+  promotion: boolean;       // true when a promotion supplied the fee
+}
+
+class FeeService {
+  calculate(
+    serviceType: ServiceType,
+    amount: string | Decimal,   // JS number is rejected
+    date: Date,                 // promotion window check uses this date
+  ): Promise<FeeCalculation>;
+}
+
+// src/commission/commission.service.ts
+interface CommissionRecord {
+  commissionId: string;
+  paymentId: string;       // bigint ID as a string, e.g. "42"
+  agentWalletId: string;   // bigint ID as a string
+  feeAmount: string;
+  amount: string;          // the commission credited
+  status: 'PENDING' | 'COMPLETED' | 'FAILED';
+}
+
+class CommissionService {
+  // Call this only when the payment COMPLETES. Returns null for a zero fee.
+  creditForPayment(
+    paymentId: string,
+    agentWalletId: string,
+    fee: string | Decimal,  // the SERVICE FEE, never the bill amount
+  ): Promise<CommissionRecord | null>;
+}
+```
+
+`WalletModule` and `FeeModule` are imported by `ApiModule`, so both services can be injected from Nest. `FeeService` is exported by `FeeModule`; `CommissionService` by `CommissionModule`. To use them from a sibling module, add `FeeModule`/`CommissionModule` to that module's `imports`.
+
+**Errors to expect at the call sites (exact class and message):**
+
+| Method | Exception | Condition / message |
+| --- | --- | --- |
+| `FeeService.calculate` | `BadRequestException` | JavaScript `number`: `Money amount must be a string or Decimal`. |
+| `FeeService.calculate` | `BadRequestException` | Invalid string: `Money amount must be a valid number`. |
+| `FeeService.calculate` | `BadRequestException` | Non-finite: `Money amount must be finite`. |
+| `FeeService.calculate` | `BadRequestException` | Zero: `Money amount must not be zero`. |
+| `FeeService.calculate` | `BadRequestException` | Negative: `Amount must be greater than zero`. |
+| `FeeService.calculate` | `BadRequestException` | More than two decimals: `Money amount must have at most 2 decimal places`. |
+| `FeeService.calculate` | `BadRequestException` | Absolute amount ≥ 10,000,000,000: `Money amount is too large`. |
+| `FeeService.calculate` | `NotFoundException` | No active rule: `No active fee rule for <SERVICE>`. |
+| `FeeService.calculate` | `NotFoundException` | Missing tier: `No fee tier for <SERVICE>`. |
+| `FeeService.calculate` | `NotFoundException` | Incomplete rule: `Fee rule for <SERVICE> is missing <field>`; unsupported kind: `Unsupported fee strategy for <SERVICE>`. |
+| `CommissionService.creditForPayment` | `BadRequestException` | JavaScript `number`: `Money amount must be a string or Decimal`. |
+| `CommissionService.creditForPayment` | `BadRequestException` | Invalid/non-finite/>2 decimals: same messages as above. |
+| `CommissionService.creditForPayment` | `BadRequestException` | Negative fee: `Fee must not be negative`. |
+| `CommissionService` constructor | `Error` | Bad config: `COMMISSION_RATE must be a decimal fraction` or `COMMISSION_RATE must be between 0 and 1`. |
+| `CommissionService.creditForPayment` | `NotFoundException` | Unknown agent wallet (propagated from `WalletService.credit`): `Wallet not found`. |
+| `CommissionService.creditForPayment` | original error | Credit failed and no ledger row was found: the error is rethrown after the commission is marked `FAILED`. |
+
+A duplicate `payment_id` is **not** an exception: the unique constraint is treated as a retry signal and the service converges on the existing commission without paying twice.
+
+### Recorded assumptions
+
+These were PROPOSED or unspecified in the requirements document; they are assumptions, not team decisions:
+
+1. **Rounding:** half-up to two decimal places, in one named function `roundMoneyHalfUpToCents` in `src/fee/domain/rounding.ts`, used by both fee and commission calculations. Requirements Section 7 marks the rounding mode PROPOSED. Decimal.js `ROUND_HALF_UP` is explicit at the call site; no JS float is used.
+2. **Promotion window:** both start and end dates are inclusive; the active promotion overrides every normal rule for that biller, including a zero fee.
+3. **Payment link:** there is no `payments` table in Phases 1–3. The `creditForPayment` call is taken as Student 2's completion signal, and `payment_id` is a `BIGINT` with a UNIQUE constraint and no FK yet (same approach as Phase 1's deferred FKs). Student 2 must not call it for non-completed payments.
+4. **Seeded promotion:** one historical, inactive WATER promotion is seeded so default fees never change. Tests insert their own active windows.
+5. **Commission rate:** `COMMISSION_RATE` is a decimal fraction (`0.40` = 40%) and defaults to `0.40` when unset. Values outside 0–1 are rejected.
+6. **IDs:** payment and wallet IDs are bigint values passed as decimal strings, not arbitrary text.
+
+### Important decisions
+
+1. **Rules live in the database.** `FeeService` has no hardcoded fees or tiers; it reads `fee_rules`, `fee_rule_tiers` and `promotions` through `FeeRulesRepository`. FR-24 is respected even though admin editing endpoints are out of scope.
+2. **Strategy refactor.** The first green version used `if/else` branches inside `FeeService`. It was then refactored into `FixedFeeStrategy`, `PercentageMinimumFeeStrategy`, `TieredFeeStrategy`, `ZeroFeeStrategy` and a `createFeeStrategy` factory. All tests stayed unchanged and green across the refactor.
+3. **Commission recovery is the Phase 3 top-up pattern.** A `PENDING` commission row is inserted first (UNIQUE on `payment_id`). The wallet credit happens next. If the status update is lost, a retry finds the `COMMISSION` ledger row by `commission_id` and marks the record `COMPLETED` without crediting again. If the credit fails with no ledger row, the commission becomes `FAILED` and the original error is rethrown. A concurrent insert that hits the unique constraint converges on the winner.
+4. **Zero fee = no work.** `creditForPayment` returns `null` before writing a commission row or a ledger entry, so `WalletService.credit` never sees a zero amount.
+5. **Ledger guard.** A partial unique index prevents two `COMMISSION` ledger rows for the same commission, and a FK ties `ledger_entries.commission_id` to `commissions`.
+
+### Simple version before the Strategy refactor
+
+```ts
+if (rule.strategy === 'FIXED') {
+  fee = this.required(rule.fixedAmount, 'fixedAmount', serviceType);
+} else if (rule.strategy === 'PERCENTAGE_MINIMUM') {
+  fee = roundMoneyHalfUpToCents(value.times(percentage));
+  if (fee.lessThan(minimum)) fee = minimum;
+} else if (rule.strategy === 'TIERED') {
+  const tier = tiers.find((t) => t.upToAmount === null || !value.greaterThan(t.upToAmount));
+  fee = roundMoneyHalfUpToCents(new Decimal(tier.feeAmount));
+}
+```
+
+After the refactor, `FeeService` only validates money, asks for a promotion, loads the rule (and tiers only for a tiered rule), asks `createFeeStrategy` for a strategy and calls `strategy.calculate(value)`.
+
+**Critique of my own refactor:**
+
+- Better: each rule kind now lives in its own class with its own rounding and boundary logic; `FeeService` no longer knows how a percentage or tier works; adding a new rule kind means adding one class and one factory case.
+- Weaker: the factory still branches on `strategy`, so this is not a runtime plugin system and is not fully Open/Closed. Six small files replace one medium file, and the strategies receive `serviceType` only to build error messages. `FeeService` still decides to load tiers for the tiered rule, so data loading is not fully encapsulated. `ZeroFeeStrategy` ignores its amount argument.
+- Verdict: the separation is worth keeping for clarity and testing, but I would not call it a pluggable rule engine. If more rule kinds arrive, a DB-driven strategy registry would be the next step.
+
+### TDD commits
+
+1. `a204b3a` — `test: add failing fee and commission tests with compiling stubs`. Red on **assertions**, not module resolution: 34 unit tests failed (`0.00` returned instead of `2.50`, promotion `false` instead of `true`, commission `null` instead of `1.00`) and 4 integration tests failed (`Expected: "2.50" / Received: "0.00"`, `Expected: "1.00" / Received: undefined`, `Expected length: 1 / Received length: 0`). The integration suite ran against a fresh database with no fee tables; rule data came from in-memory fakes. The two untracked placeholder spec files from the previous session were deleted, not reused — they asserted against local stubs and never called a real service.
+2. `764b411` — `feat: implement fee rules, commission and database schema`. Green with the simple if/else version: 117 unit and 31 integration tests passed.
+3. `c915940` — `refactor: replace fee if/else branches with strategies`. Tests unchanged and still green.
+4. `176d6c1` — `test: clean commission references before the migration down/up cycle`. The migration up/down integration test now clears ledger references to commissions before undoing migrations; otherwise a re-run can hit the new FK.
+
+### Verification (real output, from `backend/`)
+
+- `npm run lint` — passed, no warnings.
+- `npm run test:cov` — **14 suites, 117 tests passed**; 84.8% statements, 72.66% branches, 87.05% functions, 84.92% lines. The TypeORM fee/commission repositories have 0% unit coverage because their PostgreSQL behavior is exercised by `test:integration`, whose coverage is a separate Jest run and is not merged.
+- `npm run test:integration` — **4 suites, 31 tests passed** against real Postgres, run twice successfully. Includes seeded database rules, active promotion rows, commission credit, retry idempotency, the UNIQUE constraint on `payment_id`, lost-status crash recovery, and the migration down/up cycle.
+- `npm run build` — passed.
+- Phase 3 baseline was 80 unit / 18 integration in this document; the measured baseline at the start of Phase 4 was 78 passing unit tests (the two placeholder files accounted for the other 4 failures out of 88) and 22 passing integration tests. Phase 4 ends above both requested thresholds.
+
+### Known limitations
+
+- No `payments` table and no payment-status check: Student 2 must call `creditForPayment` only for completed payments.
+- Downgrading the Phase 4 migration while commission ledger rows exist requires clearing those references first; the integration test does this explicitly.
+- Only one promotion can apply at a time (the first active row in date order wins); promotion editing/admin endpoints are out of scope.
+- `JwtAuthGuard` still does not check `accountStatus` (carried over from Phase 3, owned by Student 4).
+
