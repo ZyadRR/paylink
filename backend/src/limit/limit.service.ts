@@ -1,4 +1,11 @@
-import { Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import Decimal from 'decimal.js';
+import { formatMoney } from '../wallet/domain/money';
 import type {
   LimitRuleRecord,
   LimitRulesRepository,
@@ -13,6 +20,8 @@ export interface AccountLimits {
   perPaymentMax: string;
 }
 
+const VALID_LEVELS = new Set<string>(Object.values(VerificationLevel));
+
 @Injectable()
 export class LimitService {
   constructor(
@@ -23,16 +32,37 @@ export class LimitService {
   async getLimits(
     verificationLevel: VerificationLevel | string,
   ): Promise<AccountLimits> {
-    void verificationLevel;
+    if (
+      typeof verificationLevel !== 'string' ||
+      !VALID_LEVELS.has(verificationLevel)
+    ) {
+      throw new BadRequestException(
+        'verificationLevel must be BASIC or VERIFIED',
+      );
+    }
+
+    const level = verificationLevel as VerificationLevel;
+    const rule = await this.repository.findByLevel(level);
+    if (!rule) {
+      throw new NotFoundException(`Limit rule not found for ${level}`);
+    }
+
     return {
-      verificationLevel: VerificationLevel.BASIC,
-      dailyLimit: '0.00',
-      perPaymentMin: '0.00',
-      perPaymentMax: '0.00',
+      verificationLevel: rule.verificationLevel,
+      dailyLimit: formatMoney(new Decimal(rule.dailyLimit)),
+      perPaymentMin: formatMoney(new Decimal(rule.perPaymentMin)),
+      perPaymentMax: formatMoney(new Decimal(rule.perPaymentMax)),
     };
   }
 
   async listLimits(): Promise<LimitRuleRecord[]> {
-    return [];
+    const rows = await this.repository.findAll();
+    return rows.map((row) => ({
+      verificationLevel: row.verificationLevel,
+      dailyLimit: formatMoney(new Decimal(row.dailyLimit)),
+      perPaymentMin: formatMoney(new Decimal(row.perPaymentMin)),
+      perPaymentMax: formatMoney(new Decimal(row.perPaymentMax)),
+      updatedAt: row.updatedAt,
+    }));
   }
 }

@@ -1,21 +1,15 @@
 import { Module } from '@nestjs/common';
-import type { LimitRulesRepository } from './domain/limit-rules.repository';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { LimitRule } from './entities/limit-rule.entity';
 import { LimitService } from './limit.service';
 import { LIMIT_RULES_REPOSITORY } from './limit.tokens';
-
-const stubLimitRulesRepository: LimitRulesRepository = {
-  async findByLevel() {
-    return null;
-  },
-  async findAll() {
-    return [];
-  },
-};
+import { TypeOrmLimitRulesRepository } from './repositories/typeorm-limit-rules.repository';
 
 @Module({
+  imports: [TypeOrmModule.forFeature([LimitRule])],
   providers: [
     LimitService,
-    { provide: LIMIT_RULES_REPOSITORY, useValue: stubLimitRulesRepository },
+    { provide: LIMIT_RULES_REPOSITORY, useClass: TypeOrmLimitRulesRepository },
   ],
   exports: [LimitService],
 })

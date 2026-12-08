@@ -1,28 +1,15 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuditService } from './audit.service';
 import { AUDIT_REPOSITORY } from './audit.tokens';
-import type { AuditRepository } from './domain/audit.repository';
-
-const stubAuditRepository: AuditRepository = {
-  async insert() {
-    return {
-      id: '0',
-      actorUserId: null,
-      action: '',
-      entityType: '',
-      entityId: '',
-      reason: null,
-      before: null,
-      after: null,
-      createdAt: new Date(0),
-    };
-  },
-};
+import { AuditLog } from './entities/audit-log.entity';
+import { TypeOrmAuditRepository } from './repositories/typeorm-audit.repository';
 
 @Module({
+  imports: [TypeOrmModule.forFeature([AuditLog])],
   providers: [
     AuditService,
-    { provide: AUDIT_REPOSITORY, useValue: stubAuditRepository },
+    { provide: AUDIT_REPOSITORY, useClass: TypeOrmAuditRepository },
   ],
   exports: [AuditService],
 })

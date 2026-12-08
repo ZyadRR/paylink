@@ -34,6 +34,7 @@ const config: Config = {
     '!**/*.enum.ts',
     // Real DataSource transaction/row-lock behavior is covered in test:integration.
     '!**/typeorm-wallet-transaction.runner.ts',
+    '!**/typeorm-admin-config-transaction.runner.ts',
     '!**/*.entity.ts',
     '!**/scripts/**',
     '!**/*.tokens.ts',

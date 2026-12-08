@@ -1,14 +1,17 @@
 import { DataSource } from 'typeorm';
 import { User } from '../../src/accounts/entities/user.entity';
+import { AuditLog } from '../../src/audit/entities/audit-log.entity';
 import { Commission } from '../../src/commission/entities/commission.entity';
 import { FeeRule } from '../../src/fee/entities/fee-rule.entity';
 import { FeeRuleTier } from '../../src/fee/entities/fee-rule-tier.entity';
 import { Promotion } from '../../src/fee/entities/promotion.entity';
+import { LimitRule } from '../../src/limit/entities/limit-rule.entity';
 import { CreateWalletLedger1796515200000 } from '../../src/database/migrations/1796515200000-CreateWalletLedger';
 import { CreateWalletHolds1796601600000 } from '../../src/database/migrations/1796601600000-CreateWalletHolds';
 import { CreateTopUps1796688000000 } from '../../src/database/migrations/1796688000000-CreateTopUps';
 import { HardenTopUps1796774400000 } from '../../src/database/migrations/1796774400000-HardenTopUps';
 import { CreateFeeRulesAndCommissions1796889600000 } from '../../src/database/migrations/1796889600000-CreateFeeRulesAndCommissions';
+import { CreateLimitsAndAudit1796976000000 } from '../../src/database/migrations/1796976000000-CreateLimitsAndAudit';
 import { Hold } from '../../src/wallet/entities/hold.entity';
 import { LedgerEntry } from '../../src/wallet/entities/ledger-entry.entity';
 import { TopUp } from '../../src/wallet/entities/top-up.entity';
@@ -32,6 +35,8 @@ export function createIntegrationDataSource(): DataSource {
       FeeRuleTier,
       Promotion,
       Commission,
+      LimitRule,
+      AuditLog,
     ],
     migrations: [
       CreateWalletLedger1796515200000,
@@ -39,6 +44,7 @@ export function createIntegrationDataSource(): DataSource {
       CreateTopUps1796688000000,
       HardenTopUps1796774400000,
       CreateFeeRulesAndCommissions1796889600000,
+      CreateLimitsAndAudit1796976000000,
     ],
     synchronize: false,
   });
