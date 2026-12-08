@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { LedgerEntryType } from '../wallet/domain/ledger-entry-type.enum';
 import type { WalletService } from '../wallet/wallet.service';
@@ -209,5 +209,105 @@ describe('CommissionService', () => {
     await expect(
       service.creditForPayment('pay-1', 'agent-1', '-1.00'),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a different agent wallet for the same payment', async () => {
+    const existing: CommissionRecord = {
+      commissionId: '7',
+      paymentId: 'pay-1',
+      agentWalletId: 'agent-1',
+      feeAmount: '2.50',
+      amount: '1.00',
+      status: CommissionStatus.COMPLETED,
+    };
+    repository.records.set('pay-1', existing);
+
+    await expect(
+      service.creditForPayment('pay-1', 'agent-2', '2.50'),
+    ).rejects.toMatchObject({
+      constructor: ConflictException,
+      message: 'Commission already exists for this payment with different details',
+    });
+    expect(walletService.credit).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different fee for the same payment', async () => {
+    const existing: CommissionRecord = {
+      commissionId: '7',
+      paymentId: 'pay-1',
+      agentWalletId: 'agent-1',
+      feeAmount: '2.50',
+      amount: '1.00',
+      status: CommissionStatus.COMPLETED,
+    };
+    repository.records.set('pay-1', existing);
+
+    await expect(
+      service.creditForPayment('pay-1', 'agent-1', '1.00'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(walletService.credit).not.toHaveBeenCalled();
+  });
+
+  it('treats 2.5 and 2.50 as the same fee for the same payment', async () => {
+    const existing: CommissionRecord = {
+      commissionId: '7',
+      paymentId: 'pay-1',
+      agentWalletId: 'agent-1',
+      feeAmount: '2.50',
+      amount: '1.00',
+      status: CommissionStatus.COMPLETED,
+    };
+    repository.records.set('pay-1', existing);
+
+    await expect(service.creditForPayment('pay-1', 'agent-1', '2.5')).resolves.toEqual(
+      existing,
+    );
+    expect(walletService.credit).not.toHaveBeenCalled();
+  });
+
+  it('retries a FAILED commission using stored inputs and pays exactly once', async () => {
+    const failed: CommissionRecord = {
+      commissionId: '7',
+      paymentId: 'pay-1',
+      agentWalletId: 'agent-1',
+      feeAmount: '2.50',
+      amount: '1.00',
+      status: CommissionStatus.FAILED,
+    };
+    repository.records.set('pay-1', failed);
+
+    await expect(service.creditForPayment('pay-1', 'agent-1', '2.5')).resolves.toMatchObject({
+      commissionId: '7',
+      agentWalletId: 'agent-1',
+      feeAmount: '2.50',
+      amount: '1.00',
+      status: CommissionStatus.COMPLETED,
+    });
+    expect(walletService.credit).toHaveBeenCalledTimes(1);
+    expect(walletService.credit).toHaveBeenCalledWith('agent-1', expect.anything(), {
+      entryType: LedgerEntryType.COMMISSION,
+      commissionId: '7',
+      paymentId: 'pay-1',
+    });
+  });
+
+  it('leaves the commission FAILED when a retry credit fails again', async () => {
+    const failed: CommissionRecord = {
+      commissionId: '7',
+      paymentId: 'pay-1',
+      agentWalletId: 'agent-1',
+      feeAmount: '2.50',
+      amount: '1.00',
+      status: CommissionStatus.FAILED,
+    };
+    repository.records.set('pay-1', failed);
+    const failure = new Error('credit failed again');
+    jest.mocked(walletService.credit).mockRejectedValueOnce(failure);
+
+    await expect(service.creditForPayment('pay-1', 'agent-1', '2.50')).rejects.toBe(
+      failure,
+    );
+    expect(repository.records.get('pay-1')?.status).toBe(CommissionStatus.FAILED);
+    expect(walletService.credit).toHaveBeenCalledTimes(1);
   });
 });
