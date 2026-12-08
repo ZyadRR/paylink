@@ -1,0 +1,6 @@
+export enum ServiceType {
+  ELECTRICITY = 'ELECTRICITY',
+  WATER = 'WATER',
+  MOBILE_TOPUP = 'MOBILE_TOPUP',
+  INTERNET = 'INTERNET',
+}
