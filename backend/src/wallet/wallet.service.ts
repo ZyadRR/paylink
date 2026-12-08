@@ -4,8 +4,10 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
+import { AuditService } from '../audit/audit.service';
 import { BalanceBucket } from './domain/balance-bucket.enum';
 import { HoldStatus } from './domain/hold-status.enum';
 import type { LedgerRepository } from './domain/ledger.repository';
@@ -15,7 +17,10 @@ import {
   assertMoneyAmount,
   formatMoney,
 } from './domain/money';
-import type { WalletTransactionRunner } from './domain/wallet-transaction';
+import type {
+  WalletAuditContext,
+  WalletTransactionRunner,
+} from './domain/wallet-transaction';
 import type { WalletRepository } from './domain/wallet.repository';
 import type { Hold } from './entities/hold.entity';
 import type { LedgerEntry } from './entities/ledger-entry.entity';
@@ -54,6 +59,8 @@ export interface CreditReference {
   paymentId?: string | null;
 }
 
+export type { WalletAuditContext } from './domain/wallet-transaction';
+
 @Injectable()
 export class WalletService {
   constructor(
@@ -63,6 +70,8 @@ export class WalletService {
     private readonly ledger: LedgerRepository,
     @Inject(WALLET_TRANSACTION_RUNNER)
     private readonly transactions: WalletTransactionRunner,
+    @Optional()
+    private readonly audit?: AuditService,
   ) {}
 
   async createWallet(userId: string, currency = 'EGP'): Promise<Wallet> {
@@ -114,7 +123,10 @@ export class WalletService {
     walletId: string,
     amount: string | Decimal,
     paymentId: string | null = null,
+    audit?: WalletAuditContext,
   ): Promise<Hold> {
+    void audit;
+    void this.audit;
     const value = this.toPositiveAmount(amount);
     const normalizedAmount = formatMoney(value);
 
@@ -161,7 +173,8 @@ export class WalletService {
     });
   }
 
-  async release(holdId: string): Promise<Hold> {
+  async release(holdId: string, audit?: WalletAuditContext): Promise<Hold> {
+    void audit;
     return this.transactions.run(async (tx) => {
       const snapshot = await tx.findHold(holdId);
 
@@ -206,7 +219,8 @@ export class WalletService {
     });
   }
 
-  async charge(holdId: string): Promise<Hold> {
+  async charge(holdId: string, audit?: WalletAuditContext): Promise<Hold> {
+    void audit;
     return this.transactions.run(async (tx) => {
       const snapshot = await tx.findHold(holdId);
 
@@ -248,7 +262,9 @@ export class WalletService {
     walletId: string,
     amount: string | Decimal,
     ref: CreditReference,
+    audit?: WalletAuditContext,
   ): Promise<LedgerEntry> {
+    void audit;
     const value = this.toPositiveAmount(amount);
     this.assertCreditReference(ref);
 
@@ -279,7 +295,11 @@ export class WalletService {
     });
   }
 
-  async postEntry(input: PostLedgerEntry): Promise<LedgerEntry> {
+  async postEntry(
+    input: PostLedgerEntry,
+    audit?: WalletAuditContext,
+  ): Promise<LedgerEntry> {
+    void audit;
     const wallet = await this.wallets.findById(input.walletId);
 
     if (!wallet) {

@@ -1,8 +1,14 @@
+import type { AuditLogRecord, RecordAuditInput } from '../../audit/domain/audit.repository';
 import type { Hold } from '../entities/hold.entity';
 import type { LedgerEntry } from '../entities/ledger-entry.entity';
 import type { Wallet } from '../entities/wallet.entity';
 import { HoldStatus } from './hold-status.enum';
 import type { LedgerBalances, NewLedgerEntry } from './ledger.repository';
+
+export interface WalletAuditContext {
+  actorUserId: string | null;
+  reason?: string | null;
+}
 
 export interface NewHold {
   walletId: string;
@@ -19,6 +25,7 @@ export interface WalletTransaction {
   lockHold(holdId: string): Promise<Hold | null>;
   updateHoldStatus(hold: Hold, status: HoldStatus): Promise<Hold>;
   appendLedger(entries: NewLedgerEntry[]): Promise<LedgerEntry[]>;
+  recordAudit?(input: RecordAuditInput): Promise<AuditLogRecord>;
 }
 
 export interface WalletTransactionRunner {
