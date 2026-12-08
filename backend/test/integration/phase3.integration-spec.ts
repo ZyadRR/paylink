@@ -1,0 +1,236 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import argon2 from 'argon2';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { User } from '../../src/accounts/entities/user.entity';
+import { Wallet } from '../../src/wallet/entities/wallet.entity';
+import { integrationDatabaseUrl } from './test-data-source';
+
+process.env.DATABASE_URL ??= integrationDatabaseUrl;
+process.env.JWT_SECRET ??= 'phase3-integration-test-secret-only';
+
+describe('Phase 3 account and wallet API (Postgres integration)', () => {
+  let app: INestApplication;
+  let dataSource: DataSource;
+  const passwords = {
+    alice: 'alice-correct-password',
+    bob: 'bob-correct-password',
+    support: 'support-correct-password',
+  };
+
+  beforeAll(async () => {
+    const { AppModule } = await import('../../src/app.module');
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, transform: true }),
+    );
+    await app.init();
+
+    dataSource = app.get(DataSource);
+    await dataSource.runMigrations();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await dataSource.query(
+      'TRUNCATE TABLE "ledger_entries", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
+    );
+  });
+
+  function register(email: string, password: string) {
+    return request(app.getHttpServer())
+      .post('/auth/register')
+      .send({
+        fullName: 'Integration Customer',
+        email,
+        phone: '01012345678',
+        password,
+      });
+  }
+
+  async function login(email: string, password: string): Promise<string> {
+    const response = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ email, password })
+      .expect(200);
+
+    expect(response.body.accessToken).toEqual(expect.any(String));
+    return response.body.accessToken as string;
+  }
+
+  it('registers a BASIC customer and wallet without returning a password', async () => {
+    const response = await register('alice@example.com', passwords.alice).expect(
+      201,
+    );
+
+    expect(response.body.user).toMatchObject({
+      email: 'alice@example.com',
+      role: 'CUSTOMER',
+      verificationLevel: 'BASIC',
+    });
+    expect(response.body.wallet).toMatchObject({ currency: 'EGP' });
+    expect(JSON.stringify(response.body)).not.toContain(passwords.alice);
+    expect(response.body.user.passwordHash).toBeUndefined();
+
+    const user = await dataSource.getRepository(User).findOneByOrFail({
+      email: 'alice@example.com',
+    });
+    expect(user.passwordHash).not.toBe(passwords.alice);
+    expect(user.passwordHash).toMatch(/^\$argon2id\$/);
+    await expect(argon2.verify(user.passwordHash, passwords.alice)).resolves.toBe(
+      true,
+    );
+
+    const wallet = await dataSource.getRepository(Wallet).findOneBy({
+      userId: user.userId,
+    });
+    expect(wallet).not.toBeNull();
+  });
+
+  it('rejects duplicate email and issues a JWT only for valid credentials', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    await register('ALICE@example.com', passwords.alice).expect(409);
+
+    const token = await login('alice@example.com', passwords.alice);
+    await request(app.getHttpServer())
+      .get('/wallets/me/balance')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ email: 'alice@example.com', password: 'wrong-password' })
+      .expect(401);
+  });
+
+  it('allows SUPPORT to upgrade BASIC to VERIFIED, but not a customer', async () => {
+    const customer = await register('alice@example.com', passwords.alice).expect(
+      201,
+    );
+    const customerToken = await login('alice@example.com', passwords.alice);
+
+    await request(app.getHttpServer())
+      .patch(`/accounts/${customer.body.user.userId}/verification`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ verificationLevel: 'VERIFIED' })
+      .expect(403);
+
+    const supportPasswordHash = await argon2.hash(passwords.support, {
+      type: argon2.argon2id,
+    });
+    await dataSource.getRepository(User).save({
+      fullName: 'Support User',
+      email: 'support@example.com',
+      phone: '01099999999',
+      passwordHash: supportPasswordHash,
+      role: 'SUPPORT',
+      verificationLevel: 'BASIC',
+    });
+    const supportToken = await login('support@example.com', passwords.support);
+
+    const response = await request(app.getHttpServer())
+      .patch(`/accounts/${customer.body.user.userId}/verification`)
+      .set('Authorization', `Bearer ${supportToken}`)
+      .send({ verificationLevel: 'VERIFIED' })
+      .expect(200);
+
+    expect(response.body.verificationLevel).toBe('VERIFIED');
+    const updated = await dataSource.getRepository(User).findOneByOrFail({
+      email: 'alice@example.com',
+    });
+    expect(updated.verificationLevel).toBe('VERIFIED');
+  });
+
+  it('registers, logs in, tops up through the simulator, and reads only own wallet data', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    await register('bob@example.com', passwords.bob).expect(201);
+    const aliceToken = await login('alice@example.com', passwords.alice);
+    const bobToken = await login('bob@example.com', passwords.bob);
+
+    const bobTopUp = await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .send({ amount: '75.00', method: 'SIMULATED_CARD' })
+      .expect(201);
+    expect(bobTopUp.body.status).toBe('SUCCEEDED');
+
+    const aliceTopUp = await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .send({ amount: '25.50', method: 'SIMULATED_CARD' })
+      .expect(201);
+    expect(aliceTopUp.body.status).toBe('SUCCEEDED');
+
+    const aliceBalance = await request(app.getHttpServer())
+      .get('/wallets/me/balance')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(aliceBalance.body).toEqual({
+      available: '25.50',
+      held: '0.00',
+      total: '25.50',
+    });
+
+    const aliceHistory = await request(app.getHttpServer())
+      .get('/wallets/me/transactions')
+      .set('Authorization', `Bearer ${aliceToken}`)
+      .expect(200);
+    expect(aliceHistory.body).toHaveLength(1);
+    expect(aliceHistory.body[0].topupId).toBe(aliceTopUp.body.topUpId);
+    expect(aliceHistory.body[0].amount).toBe('25.50');
+
+    const bobBalance = await request(app.getHttpServer())
+      .get('/wallets/me/balance')
+      .set('Authorization', `Bearer ${bobToken}`)
+      .expect(200);
+    expect(bobBalance.body.available).toBe('75.00');
+    expect(aliceHistory.body[0].topupId).not.toBe(bobTopUp.body.topUpId);
+
+    const topUps = await dataSource.query(
+      `SELECT t."topup_id", t."status", t."wallet_id", l."entry_id"
+       FROM "top_ups" t
+       JOIN "ledger_entries" l ON l."topup_id" = t."topup_id"
+       ORDER BY t."topup_id"`,
+    );
+    expect(topUps).toHaveLength(2);
+    expect(topUps.map((row: { status: string }) => row.status)).toEqual([
+      'SUCCEEDED',
+      'SUCCEEDED',
+    ]);
+  });
+
+  it('validates request DTOs, requires authentication, and publishes OpenAPI routes', async () => {
+    await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({ email: 'not-an-email' })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .get('/wallets/me/balance')
+      .expect(401);
+
+    const token = await (async () => {
+      await register('alice@example.com', passwords.alice).expect(201);
+      return login('alice@example.com', passwords.alice);
+    })();
+
+    await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 10, method: 'SIMULATED_CARD' })
+      .expect(400);
+
+    const openApi = await request(app.getHttpServer()).get('/docs-json').expect(200);
+    expect(openApi.body.paths).toHaveProperty('/auth/register');
+    expect(openApi.body.paths).toHaveProperty('/wallets/me/balance');
+    expect(openApi.body.paths).toHaveProperty('/wallets/me/top-ups');
+  });
+});
