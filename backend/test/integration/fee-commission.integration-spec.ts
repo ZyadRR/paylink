@@ -14,6 +14,8 @@ import type {
 import type { FeePromotionRecord, FeeRulesRepository } from '../../src/fee/domain/fee-rules.repository';
 import { ServiceType } from '../../src/fee/domain/service-type.enum';
 import { FeeService } from '../../src/fee/fee.service';
+import { FEE_RULES_REPOSITORY } from '../../src/fee/fee.tokens';
+import { TypeOrmFeeRulesRepository } from '../../src/fee/repositories/typeorm-fee-rules.repository';
 import { LedgerEntryType } from '../../src/wallet/domain/ledger-entry-type.enum';
 import { LedgerEntry } from '../../src/wallet/entities/ledger-entry.entity';
 import { WalletService } from '../../src/wallet/wallet.service';
@@ -315,6 +317,28 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
         new Date('2026-06-15T12:00:00Z'),
       );
     expect(result).toMatchObject({ fee: '0.00', promotion: true });
+  });
+
+  it('evaluates the promotion window inclusively in UTC using the real TypeOrmFeeRulesRepository', async () => {
+    await dataSource.query(`
+      INSERT INTO "promotions"
+        ("service_type", "fee_amount", "start_date", "end_date", "active")
+      VALUES ('WATER', 0.00, '2026-06-01T00:00:00Z', '2026-06-30T23:59:59Z', TRUE)
+    `);
+
+    const repo = app.get<TypeOrmFeeRulesRepository>(FEE_RULES_REPOSITORY);
+    const first = new Date('2026-06-01T00:00:00Z');
+    const last = new Date('2026-06-30T23:59:59Z');
+    const dayAfter = new Date('2026-07-01T00:00:00Z');
+
+    await expect(repo.findActivePromotion(ServiceType.WATER, first)).resolves.toMatchObject({ feeAmount: '0.00' });
+    await expect(repo.findActivePromotion(ServiceType.WATER, last)).resolves.toMatchObject({ feeAmount: '0.00' });
+    await expect(repo.findActivePromotion(ServiceType.WATER, dayAfter)).resolves.toBeNull();
+
+    const feeService = app.get(FeeService);
+    await expect(feeService.calculate(ServiceType.WATER, '100.00', first)).resolves.toMatchObject({ fee: '0.00', promotion: true });
+    await expect(feeService.calculate(ServiceType.WATER, '100.00', last)).resolves.toMatchObject({ fee: '0.00', promotion: true });
+    await expect(feeService.calculate(ServiceType.WATER, '100.00', dayAfter)).resolves.toMatchObject({ fee: '2.50', promotion: false });
   });
 
   it('rejects a second commission row for the same payment at the database level', async () => {
