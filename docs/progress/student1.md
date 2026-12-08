@@ -650,3 +650,137 @@ After the refactor, `FeeService` only validates money, asks for a promotion, loa
 - Only one promotion can apply at a time (the first active row in date order wins); promotion editing/admin endpoints are out of scope.
 - `JwtAuthGuard` still does not check `accountStatus` (carried over from Phase 3, owned by Student 4).
 
+---
+
+## Phase 5 — Admin configuration without redeploy, audit logging and refund requests (FR-24, FR-25, FR-27)
+
+**Status:** complete (Parts A, B, optional `WalletService` audit context, and Part C refund requests implemented and verified against real Postgres 16).
+
+**Branch:** `feature/fr-24-admin-config-audit` (merged Phase 4 bug-fix `d1260fd` from `feature/fr-16-fees-commission` first). `docs/PayLink_Requirements_Humanized.md` remains untracked and uncommitted.
+
+### Scope
+
+- **Part A (FR-24 — config without redeploy):**
+  - Migration `1796976000000-CreateLimitsAndAudit.ts` creates `limit_rules` seeded with `BASIC` (`5000.00` daily, `5.00`–`10000.00` per payment) and `VERIFIED` (`30000.00` daily, `5.00`–`10000.00` per payment).
+  - `LimitModule` / `LimitService.getLimits(verificationLevel)` and `listLimits()` for Student 2.
+  - `AdminConfigModule` (`ADMIN`-only via `JwtAuthGuard` + `RolesGuard` + `@Roles(UserRole.ADMIN)`) to list/update fee rules (including atomic tier replacement), create/list/update/deactivate promotions, and list/update limit rules.
+  - `FeeService` reads directly from PostgreSQL without an in-memory cache, so updates take effect immediately in the same running process.
+- **Part B (FR-25 — append-only audit log):**
+  - `audit_logs` table (`id`, `actor_user_id` nullable FK → `users`, `action`, `entity_type`, `entity_id`, `reason`, `before` jsonb, `after` jsonb, `created_at`) with row-level trigger `trg_audit_logs_immutable` blocking `UPDATE` and `DELETE`.
+  - Every admin endpoint writes its audit row **in the same transaction** as the configuration change; an audit failure rolls back the change.
+  - Reusable `AuditService` exported by `AuditModule` for Students 2, 3 and 4.
+  - Optional `WalletAuditContext` added to `WalletService` (`hold`, `release`, `charge`, `credit`, `postEntry`) in a backward-compatible way (existing callers/tests unaffected).
+- **Part C (FR-27 — refund requests only):**
+  - Migration `1797062400000-CreateRefundRequests.ts` creates `refund_requests` (`refund_request_id`, `payment_id` without FK, `user_id`, `reason`, `status`, `decided_by`, `decided_at`, timestamps) and partial unique index `uq_refund_requests_active_payment` on `(payment_id)` where `status IN ('PENDING', 'APPROVED')`.
+  - Customers submit requests for their own payments and read only their own; `SUPPORT` / `ADMIN` can list all and approve/reject `PENDING` requests inside a transaction that writes an `audit_logs` row and performs **zero** money movement or payment-state changes.
+
+### Recorded team decisions & assumptions
+
+1. **Limits responsibility & daily accounting:** Daily limits (`5,000.00` BASIC / `30,000.00` VERIFIED) and per-payment bounds (`5.00`–`10,000.00`) are stored and served by Student 1 (`LimitService`); Student 2 enforces the checks. Whether daily limits count bill-only or bill + fee is not yet confirmed by the team (requirements Section 7 marks it PROPOSED as bill + fee). Student 1 does not implement the check.
+2. **`limit_rules` shape:** One row per verification level (`BASIC`, `VERIFIED`), each storing `daily_limit`, `per_payment_min`, and `per_payment_max` (`min > 0`, `max >= min`).
+3. **Fee rule updates:** `PUT /admin/fee-rules/:serviceType` updates parameters of the rule's **current** strategy only; sending a `strategy` field returns `400 Bad Request`.
+4. **Admin audit actor & reason:** `audit_logs.actor_user_id` is `BIGINT NULL` (supporting system actions with no user actor), while every admin endpoint records the authenticated `ADMIN` user's `userId` and optional `reason` (max 255 chars).
+5. **FR-27 `Completed -> Refunded` is OPEN:** Requirements Section 7 marks `Completed -> Refunded` as OPEN. Approval here only updates `refund_requests.status` to `APPROVED` and writes an audit row; it does **not** move money or change payment state. The money movement that would follow approval once decided is `WalletService.credit(customerWalletId, refundAmount, { entryType: LedgerEntryType.REFUND, paymentId, refundRequestId }, audit)` (requiring `REFUND` support in `CreditReference` and a `ledger_entries.refund_request_id` FK).
+6. **Refund request ownership & duplicates:** `GET /refund-requests/:id` returns `404` when a `CUSTOMER` queries another customer's request (does not leak existence); `approve`/`reject` return `403` for `CUSTOMER`. Active (`PENDING` or `APPROVED`) duplicate requests for the same `paymentId` are blocked (`409`); a `REJECTED` request permits submitting a new request.
+
+### `LimitService` interface (for Student 2)
+
+```ts
+// src/limit/index.ts
+import { LimitModule, LimitService, VerificationLevel, type AccountLimits } from '../limit';
+
+export interface AccountLimits {
+  verificationLevel: VerificationLevel; // 'BASIC' | 'VERIFIED'
+  dailyLimit: string;                   // "5000.00" | "30000.00" (2 decimals)
+  perPaymentMin: string;                // "5.00" (2 decimals)
+  perPaymentMax: string;                // "10000.00" (2 decimals)
+}
+
+class LimitService {
+  getLimits(verificationLevel: VerificationLevel | string): Promise<AccountLimits>;
+  listLimits(): Promise<LimitRuleRecord[]>;
+}
+```
+
+**Errors to expect from `LimitService.getLimits`:**
+
+| Exception | Condition / message |
+| --- | --- |
+| `BadRequestException` | Value is not `'BASIC'` or `'VERIFIED'`: `verificationLevel must be BASIC or VERIFIED`. |
+| `NotFoundException` | Rule row missing in DB: `Limit rule not found for <LEVEL>`. |
+
+### `AuditService` usage (for Students 2, 3 and 4)
+
+Import `AuditModule` in your feature module and inject `AuditService`:
+
+```ts
+import { AuditModule } from '../audit/audit.module';
+import { AuditService } from '../audit/audit.service';
+
+// Inside a TypeORM DataSource.transaction(async (manager) => { ... }):
+await this.audit.record(
+  {
+    actorUserId: user.userId, // or null for background/system jobs
+    action: 'PAYMENT_COMPLETED',
+    entityType: 'payment',
+    entityId: payment.paymentId,
+    reason: null, // optional, max 255 chars
+    before: { status: 'SENT_TO_BILLER' },
+    after: { status: 'COMPLETED' },
+  },
+  manager, // pass EntityManager so the audit row commits/rolls back atomically
+);
+```
+
+- **Student 2 (Payments & Limits):** pass `manager` on payment lifecycle transitions (`INITIATED` → `FUNDS_HELD` → `COMPLETED`/`FAILED`/`UNKNOWN`) and pass optional `audit?: WalletAuditContext` (`{ actorUserId, reason }`) to `WalletService.hold`/`release`/`charge`/`credit`.
+- **Student 3 (Biller catalog & Reconciliation):** pass `manager` when admins create/update/disable billers or services (FR-6) and when reconciliation flags/resolves exceptions.
+- **Student 4 (Support block/unblock & Ops):** pass `manager` on `block`/`unblock` account actions (FR-21).
+
+### REST endpoints (Phase 5)
+
+| Method | Path | Access | Behavior |
+| --- | --- | --- | --- |
+| `GET` | `/admin/fee-rules` | `ADMIN` | Lists all fee rules and tiers. |
+| `PUT` | `/admin/fee-rules/:serviceType` | `ADMIN` | Updates parameters of current strategy (and replaces tiers atomically for `TIERED`); rejects `strategy` field (`400`) and unknown `serviceType` (`400`); writes audit row in same tx. |
+| `GET` | `/admin/promotions` | `ADMIN` | Lists all promotions. |
+| `POST` | `/admin/promotions` | `ADMIN` | Creates promotion (`endDate >= startDate`, non-negative 2-decimal `feeAmount`); writes audit row in same tx. |
+| `PATCH` | `/admin/promotions/:promotionId` | `ADMIN` | Updates promotion fields and re-validates window; writes audit row in same tx. |
+| `PATCH` | `/admin/promotions/:promotionId/deactivate` | `ADMIN` | Sets `active = false`; writes audit row in same tx. |
+| `GET` | `/admin/limit-rules` | `ADMIN` | Lists limit rules for `BASIC` and `VERIFIED`. |
+| `PATCH` | `/admin/limit-rules/:verificationLevel` | `ADMIN` | Updates `dailyLimit`, `perPaymentMin`, `perPaymentMax` (`min > 0`, `max >= min`); writes audit row in same tx. |
+| `POST` | `/refund-requests` | `CUSTOMER` | Creates `PENDING` refund request for caller (`userId` from JWT); rejects duplicate `PENDING`/`APPROVED` for same `paymentId` (`409`); writes audit row in same tx. |
+| `GET` | `/refund-requests` | `CUSTOMER`, `SUPPORT`, `ADMIN` | `CUSTOMER` sees own requests only; `SUPPORT`/`ADMIN` see all. |
+| `GET` | `/refund-requests/:refundRequestId` | `CUSTOMER`, `SUPPORT`, `ADMIN` | `CUSTOMER` sees own only (another customer's ID returns `404`); `SUPPORT`/`ADMIN` see any. |
+| `PATCH` | `/refund-requests/:refundRequestId/approve` | `SUPPORT`, `ADMIN` | Marks `PENDING` → `APPROVED` with `decidedBy`/`decidedAt` and audit row in same tx (no money movement). |
+| `PATCH` | `/refund-requests/:refundRequestId/reject` | `SUPPORT`, `ADMIN` | Marks `PENDING` → `REJECTED` with `decidedBy`/`decidedAt` and audit row in same tx. |
+
+### Known limitations
+
+- **Audit trigger vs `TRUNCATE`:** `trg_audit_logs_immutable` blocks row-level `UPDATE` and `DELETE`, not table-level `TRUNCATE` (same PostgreSQL behavior as `ledger_entries`). Production roles must not hold `TRUNCATE` privilege on `audit_logs`.
+- **No `payments` table yet:** `refund_requests.payment_id` is a `BIGINT` without a foreign key, so `POST /refund-requests` cannot verify yet that `paymentId` exists, belongs to the calling customer, or is in `COMPLETED` state. Student 2 must add that check and FK when `payments` is created.
+- **`TopUpService` and `CommissionService` actor wiring deferred:** `WalletService` now supports optional `WalletAuditContext` without breaking any existing callers or tests, while `TopUpService` and `CommissionService` remain unchanged because existing unit tests (`top-up.service.spec.ts` line 61 and `commission.service.spec.ts` lines 91, 287) strictly assert 3-argument `toHaveBeenCalledWith` calls on `walletService.credit` and Phase 1–4 tests were kept untouched.
+- **`JwtAuthGuard` `accountStatus` check:** carried over from Phase 3/4 (owned by Student 4).
+
+### TDD & bug-fix commits
+
+- Phase 4 fix on `feature/fr-16-fees-commission` (merged into `feature/fr-24-admin-config-audit`):
+  - `d1260fd` — `fix: register Phase 4 migration in TypeORM data-source`
+- Parts A & B (FR-24 + FR-25):
+  - `b50750d` — `test: add failing FR-24 and FR-25 tests with compiling stubs` (red on assertions: 12 unit / 6 integration failures; fresh DB without `limit_rules` and `audit_logs`)
+  - `49cf1ae` — `feat: implement FR-24 admin config, limit_rules and FR-25 audit logging` (green)
+- Optional wallet audit (#6):
+  - `2bd40bd` — `test: add failing tests for optional wallet audit context` (red on assertions: 2 unit / 1 integration failure)
+  - `93948c2` — `feat: add optional transactional audit context to WalletService` (green)
+- Part C (FR-27):
+  - `3b566f5` — `test: add failing FR-27 refund request tests with compiling stubs` (red on assertions: 4 unit / 3 integration failures; fresh DB without `refund_requests`)
+  - `c3eb235` — `feat: implement FR-27 refund requests and restore fee repository` (green)
+
+### Verification (real output, from `backend/`)
+
+- `npm run lint` — passed (`0 warnings, 0 errors`, 140 files).
+- `npm run test:cov` — **19 suites, 141 tests passed** (up from 122); `71.24%` statements, `63.66%` branches, `69.59%` functions, `71.8%` lines (TypeORM repositories remain covered in `test:integration`, whose coverage is not merged).
+- `npm run test:integration` — **7 suites, 44 tests passed** against real Postgres 16 (up from 32), including all 7 migrations from a fresh schema (`schema:drop` + `migration:run`), `403` role enforcement across `CUSTOMER`/`SUPPORT`/`AGENT`, same-transaction audit + rollback on audit failure, `UPDATE`/`DELETE` blocking on `audit_logs`, immediate fee updates without restart, optional `WalletService` audit logging, and FR-27 refund request isolation and duplicate blocking.
+- `npm run build` — passed.
+- Mutation proofs verified (each failed as expected and restored cleanly via `git checkout -- <file>`): `403` guard removal, audit record removal (failing audit count and rollback), `trg_audit_logs_immutable` removal, stale fee repository cache, customer refund request read/approve checks, and duplicate `PENDING` refund request guard/index removal.
+
+
