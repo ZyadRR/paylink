@@ -494,9 +494,9 @@ npm run seed:user
 - `6a4eebe` — red top-up idempotency/recovery and JWT-expiry integration tests; assertions failed on duplicate credits, crash recovery and concurrent requests.
 - `663669a` — green top-up hardening, configurable JWT lifetime, verification endpoint tests, expired/tampered token tests and staff-user seed script.
 - `npm run lint` — passed with no warnings.
-- `npm run test:cov` — 10 suites and 80 tests passed; 96.51% statements, 83.85% branches, 100% functions, 96.28% lines.
+- `npm run test:cov` — 10 suites and 82 tests passed; 96.51% statements, 83.85% branches, 100% functions, 96.28% lines.
 - The unit coverage config excludes controllers, DTOs, decorator barrels, enum declarations and the PostgreSQL-only transaction runner with comments: HTTP behavior is tested in the separate integration suite, while enums/metadata have no domain behavior to measure. Integration coverage is not merged into the unit report.
-- `npm run test:integration` — 3 suites and 18 tests passed against real Postgres, including register → login → top-up → balance/history, authorization isolation, role-gated verification, ADMIN/BASIC/unknown/repeated verification PATCH, expired/tampered JWTs, same-key retry, crash recovery and concurrent same-key top-ups.
+- `npm run test:integration` — 3 suites and 22 tests passed against real Postgres, including register → login → top-up → balance/history, authorization isolation, role-gated verification, ADMIN/BASIC/unknown/repeated verification PATCH, expired/tampered JWTs, same-key retry, crash recovery and concurrent same-key top-ups.
 - `npm run build` — passed.
 - `npm run migration:show` — includes `CreateWalletLedger1796515200000`, `CreateWalletHolds1796601600000`, `CreateTopUps1796688000000` and `HardenTopUps1796774400000`.
 
@@ -634,7 +634,7 @@ After the refactor, `FeeService` only validates money, asks for a promotion, loa
 - `npm run test:cov` — **14 suites, 117 tests passed**; 84.8% statements, 72.66% branches, 87.05% functions, 84.92% lines. The TypeORM fee/commission repositories have 0% unit coverage because their PostgreSQL behavior is exercised by `test:integration`, whose coverage is a separate Jest run and is not merged.
 - `npm run test:integration` — **4 suites, 31 tests passed** against real Postgres, run twice successfully. Includes seeded database rules, active promotion rows, commission credit, retry idempotency, the UNIQUE constraint on `payment_id`, lost-status crash recovery, and the migration down/up cycle.
 - `npm run build` — passed.
-- Phase 3 baseline was 80 unit / 18 integration in this document; the measured baseline at the start of Phase 4 was 78 passing unit tests (the two placeholder files accounted for the other 4 failures out of 88) and 22 passing integration tests. Phase 4 ends above both requested thresholds.
+- Baseline before Phase 4 (Phase 3 HEAD `7679693`, measured): **82 unit / 22 integration**. The two untracked placeholder spec files brought the total collected to 88 with 4 failing (only the 6-test fee file compiled; the commission file failed to compile), which was misreported earlier as 78 passing — the correct count is 82. Phase 4 ends at **117 unit / 31 integration** (above 82 / 22).
 
 ### Known limitations
 
