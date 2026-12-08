@@ -10,4 +10,4 @@ import { WalletsController } from './wallet/wallets.controller';
   imports: [AuthModule, AccountsModule, WalletModule, TopUpModule],
   controllers: [AccountsController, WalletsController],
 })
-export class Phase3ApiModule {}
+export class ApiModule {}

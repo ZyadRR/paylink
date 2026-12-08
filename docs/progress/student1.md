@@ -457,19 +457,45 @@ Use the relative import appropriate to the file location if it is not directly u
 
 A new migration `1796688000000-CreateTopUps.ts` creates `top_ups` with `topup_id`, `wallet_id`, decimal `amount`, `method`, `status`, and timestamps, plus checks/FKs/indexes. It adds `fk_ledger_entries_topup_id` to the existing nullable `ledger_entries.topup_id`. The Phase 1 and Phase 2 migration files were not edited.
 
+### Additional decisions
+
+- Registration rejects a client-supplied `role` with HTTP 400. This is stricter than simply ignoring it: `RegisterDto` has no `role` field and global validation uses `forbidNonWhitelisted`, so privilege escalation is visibly rejected. The service always assigns `CUSTOMER`.
+- JWT lifetime defaults to one hour and is configurable with `JWT_EXPIRES_IN` (for example `2h`). `JWT_SECRET` is still mandatory. `backend/.env.example` lists both JWT variables.
+- Top-up idempotency is recovery-only because `WalletService.credit` starts its own transaction and cannot join an outer transaction without a Phase 1/2 change. A new migration adds `top_ups.user_id`, nullable `top_ups.idempotency_key`, a partial unique index on `(user_id, idempotency_key)`, and a partial unique index on `ledger_entries(topup_id)` where `topup_id IS NOT NULL AND entry_type = 'TOPUP'`. A retry with the same key returns the stored result. A crash after credit leaves PENDING with a ledger credit; the retry detects that credit, marks the top-up SUCCEEDED and does not credit again. Concurrent same-key requests are serialized by the unique index and converge on one top-up/credit.
+
+### Staff-user seeding
+
+Use the seed script to create SUPPORT, AGENT or ADMIN users; public registration never creates them.
+
+```bash
+cd backend
+DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink \
+SEED_USER_NAME='Support User' \
+SEED_USER_EMAIL='support@example.com' \
+SEED_USER_PHONE='01099999999' \
+SEED_USER_PASSWORD='a-long-random-password' \
+SEED_USER_ROLE=SUPPORT \
+npm run seed:user
+```
+
+`SEED_USER_ROLE` accepts only `SUPPORT`, `AGENT` or `ADMIN`. AGENT also gets an EGP wallet. The script refuses to overwrite an existing email, uses Argon2id, and prints only the created user ID/role and whether a wallet was created — never the password or hash.
+
 ### Known limitations
 
 - Top-up is simulated-card only; the agent-assisted alternative in FR-4 is not implemented.
 - The requirements acceptance criterion for FR-2 mentions a 30,000 EGP verified daily limit. Per the agreed scope, this implementation stores only VERIFIED; Student 2 owns limit enforcement/configuration.
 - No fees, payment lifecycle/Payments, limits, refunds, audit log, biller integrations or notifications were started.
+- **For Student 4:** `JwtAuthGuard` does not check `accountStatus`. A blocked user's JWT remains valid until it expires. FR-21 must add that check.
 
 ### Phase 3 TDD and verification
 
 - `991bd19` — red integration tests and required dependencies. Red output was assertion-level: five expected HTTP statuses failed against the pre-Phase-3 app; there were zero `Cannot find module` failures.
 - `9ab4e9f` — green implementation, service/guard tests, new top-up migration and real-Postgres integration coverage.
+- `6a4eebe` — red top-up idempotency/recovery and JWT-expiry integration tests; assertions failed on duplicate credits, crash recovery and concurrent requests.
+- `663669a` — green top-up hardening, configurable JWT lifetime, verification endpoint tests, expired/tampered token tests and staff-user seed script.
 - `npm run lint` — passed with no warnings.
 - `npm run test:cov` — 10 suites and 80 tests passed; 96.51% statements, 83.85% branches, 100% functions, 96.28% lines.
 - The unit coverage config excludes controllers, DTOs, decorator barrels, enum declarations and the PostgreSQL-only transaction runner with comments: HTTP behavior is tested in the separate integration suite, while enums/metadata have no domain behavior to measure. Integration coverage is not merged into the unit report.
-- `npm run test:integration` — 3 suites and 16 tests passed against real Postgres, including register → login → top-up → balance/history, authorization isolation, role-gated verification, top-up/ledger linkage, and up/down/up of the new migration.
+- `npm run test:integration` — 3 suites and 18 tests passed against real Postgres, including register → login → top-up → balance/history, authorization isolation, role-gated verification, ADMIN/BASIC/unknown/repeated verification PATCH, expired/tampered JWTs, same-key retry, crash recovery and concurrent same-key top-ups.
 - `npm run build` — passed.
-- `npm run migration:show` — `[X] CreateWalletLedger1796515200000`, `[X] CreateWalletHolds1796601600000`, `[X] CreateTopUps1796688000000`.
+- `npm run migration:show` — includes `CreateWalletLedger1796515200000`, `CreateWalletHolds1796601600000`, `CreateTopUps1796688000000` and `HardenTopUps1796774400000`.

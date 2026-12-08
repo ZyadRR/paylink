@@ -9,7 +9,11 @@ import { WalletViewService } from './wallet-view.service';
 import { TopUpService } from './top-up.service';
 
 describe('TopUpService', () => {
-  let repository: Pick<Repository<TopUp>, 'create' | 'save'>;
+  let repository: Pick<Repository<TopUp>, 'create' | 'save'> & {
+    manager: { findOne: jest.Mock };
+    findOne: jest.Mock;
+    findOneBy: jest.Mock;
+  };
   let walletService: Pick<WalletService, 'credit'>;
   let walletView: Pick<WalletViewService, 'getOwnedWallet'>;
   let service: TopUpService;
@@ -25,6 +29,9 @@ describe('TopUpService', () => {
         }),
       ),
       save: jest.fn(async (topUp) => topUp as TopUp),
+      findOne: jest.fn().mockResolvedValue(null),
+      findOneBy: jest.fn(),
+      manager: { findOne: jest.fn().mockResolvedValue(null) },
     };
     walletService = {
       credit: jest.fn().mockResolvedValue({ entryId: '19' }),
@@ -44,10 +51,12 @@ describe('TopUpService', () => {
     });
 
     expect(repository.create).toHaveBeenCalledWith({
+      userId: '7',
       walletId: '4',
       amount: '25.50',
       method: TopUpMethod.SIMULATED_CARD,
       status: TopUpStatus.PENDING,
+      idempotencyKey: null,
     });
     expect(walletService.credit).toHaveBeenCalledWith(
       '4',
@@ -57,6 +66,7 @@ describe('TopUpService', () => {
         topupId: '8',
       },
     );
+    expect(repository.findOneBy).toHaveBeenCalledWith({ topUpId: '8' });
     expect(result).toMatchObject({
       topUpId: '8',
       walletId: '4',
