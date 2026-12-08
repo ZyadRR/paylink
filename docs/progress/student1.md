@@ -639,7 +639,7 @@ After the refactor, `FeeService` only validates money, asks for a promotion, loa
 - `npm run test:cov` — **14 suites, 117 tests passed**; 84.8% statements, 72.66% branches, 87.05% functions, 84.92% lines. The TypeORM fee/commission repositories have 0% unit coverage because their PostgreSQL behavior is exercised by `test:integration`, whose coverage is a separate Jest run and is not merged.
 - `npm run test:integration` — **4 suites, 31 tests passed** against real Postgres, run twice successfully. Includes seeded database rules, active promotion rows, commission credit, retry idempotency, the UNIQUE constraint on `payment_id`, lost-status crash recovery, and the migration down/up cycle.
 - `npm run build` — passed.
-- Baseline before Phase 4 (Phase 3 HEAD `7679693`, measured): **82 unit / 22 integration**. The two untracked placeholder spec files brought the total collected to 88 with 4 failing (only the 6-test fee file compiled; the commission file failed to compile), which was misreported earlier as 78 passing — the correct count is 82. Phase 4 ends at **117 unit / 31 integration** (above 82 / 22).
+- Baseline before Phase 4 (Phase 3 HEAD `7679693`, measured): **82 unit / 22 integration**. The two untracked placeholder spec files brought the total collected to 88 with 4 failing (only the 6-test fee file compiled; the commission file failed to compile), which was misreported earlier as 78 passing — the correct count is 82. Phase 4 ends at **117 unit / 32 integration** (above 82 / 22; +1 integration test added for the real-repo promotion boundary).
 
 ### Known limitations
 
