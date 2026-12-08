@@ -345,6 +345,14 @@ describe('WalletService', () => {
         service.hold(wallet.walletId, '-5.00'),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    it('rejects a JavaScript number amount', async () => {
+      const wallet = await service.createWallet('7');
+
+      await expect(
+        service.hold(wallet.walletId, 10 as unknown as string),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
   });
 
   describe('release', () => {
@@ -501,6 +509,16 @@ describe('WalletService', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
       await expect(
         service.credit(wallet.walletId, '-1.00', {
+          entryType: LedgerEntryType.TOPUP,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects a JavaScript number amount', async () => {
+      const wallet = await service.createWallet('7');
+
+      await expect(
+        service.credit(wallet.walletId, 10 as unknown as string, {
           entryType: LedgerEntryType.TOPUP,
         }),
       ).rejects.toBeInstanceOf(BadRequestException);

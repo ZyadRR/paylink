@@ -210,6 +210,174 @@ describe('WalletService (Postgres integration)', () => {
     expect(await dataSource.getRepository(LedgerEntry).count()).toBe(3);
   });
 
+  it('waits for a competing transaction holding the wallet row lock', async () => {
+    await fund('100.00');
+
+    const lockRunner = dataSource.createQueryRunner();
+    await lockRunner.connect();
+    await lockRunner.startTransaction();
+
+    let holdSettled = false;
+    try {
+      await lockRunner.query(
+        'SELECT "wallet_id" FROM "wallets" WHERE "wallet_id" = $1 FOR UPDATE',
+        [walletId],
+      );
+
+      const holdPromise = service.hold(walletId, '10.00', '1').then(
+        (hold) => {
+          holdSettled = true;
+          return hold;
+        },
+        (error: unknown) => {
+          holdSettled = true;
+          throw error;
+        },
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const activity = await dataSource.query(
+        `SELECT query, wait_event_type
+         FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND state = 'active'
+           AND wait_event_type = 'Lock'
+           AND pid <> pg_backend_pid()`,
+      );
+      const waitingOnWalletForUpdate = activity.some(
+        (row: { query: string; wait_event_type: string | null }) =>
+          row.wait_event_type === 'Lock' &&
+          /FROM "wallets"/i.test(row.query) &&
+          /FOR UPDATE/i.test(row.query),
+      );
+      const wasBlockedByLock = !holdSettled && waitingOnWalletForUpdate;
+
+      await lockRunner.commitTransaction();
+      const hold = await holdPromise;
+
+      expect(wasBlockedByLock).toBe(true);
+      expect(hold.status).toBe(HoldStatus.ACTIVE);
+      await expect(service.getBalance(walletId)).resolves.toEqual({
+        available: '90.00',
+        held: '10.00',
+        total: '100.00',
+      });
+    } finally {
+      if (lockRunner.isTransactionActive) {
+        await lockRunner.rollbackTransaction();
+      }
+      await lockRunner.release();
+    }
+  });
+
+  it('allows only five of ten concurrent holds when only five are affordable', async () => {
+    await fund('50.00');
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, index) =>
+        service.hold(walletId, '10.00', String(index + 1)),
+      ),
+    );
+    const fulfilled = results.filter((result) => result.status === 'fulfilled');
+    const rejected = results.filter((result) => result.status === 'rejected');
+
+    expect(fulfilled).toHaveLength(5);
+    expect(rejected).toHaveLength(5);
+    for (const result of rejected) {
+      expect((result as PromiseRejectedResult).reason).toBeInstanceOf(
+        ConflictException,
+      );
+    }
+
+    await expect(service.getBalance(walletId)).resolves.toEqual({
+      available: '0.00',
+      held: '50.00',
+      total: '50.00',
+    });
+    expect(
+      await dataSource
+        .getRepository(Hold)
+        .count({ where: { status: HoldStatus.ACTIVE } }),
+    ).toBe(5);
+    expect(await dataSource.getRepository(LedgerEntry).count()).toBe(11);
+  });
+
+  it('allows exactly one of two concurrent releases and writes one release pair', async () => {
+    await fund('100.00');
+    const hold = await service.hold(walletId, '40.00', '1');
+
+    const lockRunner = dataSource.createQueryRunner();
+    await lockRunner.connect();
+    await lockRunner.startTransaction();
+
+    try {
+      await lockRunner.query(
+        'SELECT "wallet_id" FROM "wallets" WHERE "wallet_id" = $1 FOR UPDATE',
+        [walletId],
+      );
+
+      const resultsPromise = Promise.allSettled([
+        service.release(hold.holdId),
+        service.release(hold.holdId),
+      ]);
+      let blockedReleases = 0;
+
+      for (let attempt = 0; attempt < 80 && blockedReleases < 2; attempt += 1) {
+        const waitingQueries = await dataSource.query(
+          `SELECT pid
+           FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND state = 'active'
+             AND wait_event_type = 'Lock'
+             AND pid <> pg_backend_pid()
+             AND query ILIKE '%wallets%'
+             AND query ILIKE '%FOR UPDATE%'`,
+        );
+        blockedReleases = waitingQueries.length;
+
+        if (blockedReleases < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      }
+
+      await lockRunner.commitTransaction();
+      const results = await resultsPromise;
+      const fulfilled = results.filter((result) => result.status === 'fulfilled');
+      const rejected = results.filter((result) => result.status === 'rejected');
+
+      expect(blockedReleases).toBe(2);
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+        ConflictException,
+      );
+
+      const releaseEntries = await dataSource.getRepository(LedgerEntry).find({
+        where: { walletId, entryType: LedgerEntryType.RELEASE },
+        order: { entryId: 'ASC' },
+      });
+      expect(releaseEntries).toHaveLength(2);
+      expect(
+        releaseEntries.map((entry) => [entry.balanceBucket, entry.amount]),
+      ).toEqual(
+        expect.arrayContaining([
+          [BalanceBucket.HELD, '-40.00'],
+          [BalanceBucket.AVAILABLE, '40.00'],
+        ]),
+      );
+      await expect(service.getBalance(walletId)).resolves.toEqual({
+        available: '100.00',
+        held: '0.00',
+        total: '100.00',
+      });
+    } finally {
+      if (lockRunner.isTransactionActive) {
+        await lockRunner.rollbackTransaction();
+      }
+      await lockRunner.release();
+    }
+  });
+
   it('blocks ledger UPDATE and DELETE but allows TRUNCATE', async () => {
     await fund('10.00');
 
