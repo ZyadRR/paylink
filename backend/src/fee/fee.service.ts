@@ -11,9 +11,10 @@ import {
 } from '../wallet/domain/money';
 import type { FeeCalculation } from './domain/fee-calculation.interface';
 import type { FeeRulesRepository } from './domain/fee-rules.repository';
-import { roundMoneyHalfUpToCents } from './domain/rounding';
 import type { ServiceType } from './domain/service-type.enum';
 import { FEE_RULES_REPOSITORY } from './fee.tokens';
+import { createFeeStrategy } from './strategies/create-fee-strategy';
+import { ZeroFeeStrategy } from './strategies/zero-fee.strategy';
 
 @Injectable()
 export class FeeService {
@@ -29,12 +30,13 @@ export class FeeService {
   ): Promise<FeeCalculation> {
     const value = this.toPositiveAmount(amount);
 
-    // A promotion overrides every rule for the selected biller.
+    // The promotion strategy wins over the biller's normal rule.
     const promotion = await this.rules.findActivePromotion(serviceType, date);
     if (promotion) {
+      const strategy = new ZeroFeeStrategy(promotion.feeAmount);
       return {
         serviceType,
-        fee: roundMoneyHalfUpToCents(new Decimal(promotion.feeAmount)).toFixed(2),
+        fee: strategy.calculate(value),
         promotion: true,
       };
     }
@@ -43,50 +45,15 @@ export class FeeService {
     if (!rule) {
       throw new NotFoundException(`No active fee rule for ${serviceType}`);
     }
-
-    let fee: Decimal;
-    if (rule.strategy === 'FIXED') {
-      fee = this.required(rule.fixedAmount, 'fixedAmount', serviceType);
-    } else if (rule.strategy === 'PERCENTAGE_MINIMUM') {
-      const percentage = this.required(rule.percentage, 'percentage', serviceType);
-      const minimum = this.required(rule.minimumAmount, 'minimumAmount', serviceType);
-      fee = roundMoneyHalfUpToCents(value.times(percentage));
-      if (fee.lessThan(minimum)) {
-        fee = minimum;
-      }
-    } else if (rule.strategy === 'TIERED') {
-      const tiers = await this.rules.findTiers(rule.ruleId);
-      const tier = tiers.find(
-        (candidate) =>
-          candidate.upToAmount === null ||
-          !value.greaterThan(candidate.upToAmount),
-      );
-      if (!tier) {
-        throw new NotFoundException(`No fee tier for ${serviceType}`);
-      }
-      fee = roundMoneyHalfUpToCents(new Decimal(tier.feeAmount));
-    } else {
-      throw new NotFoundException(`Unsupported fee strategy for ${serviceType}`);
-    }
+    const tiers =
+      rule.strategy === 'TIERED' ? await this.rules.findTiers(rule.ruleId) : [];
+    const strategy = createFeeStrategy(rule, tiers);
 
     return {
       serviceType,
-      fee: roundMoneyHalfUpToCents(fee).toFixed(2),
+      fee: strategy.calculate(value),
       promotion: false,
     };
-  }
-
-  private required(
-    value: string | null,
-    field: string,
-    serviceType: ServiceType,
-  ): Decimal {
-    if (value === null) {
-      throw new NotFoundException(
-        `Fee rule for ${serviceType} is missing ${field}`,
-      );
-    }
-    return new Decimal(value);
   }
 
   private toPositiveAmount(amount: string | Decimal): Decimal {
