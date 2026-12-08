@@ -8,6 +8,7 @@ import { FeeRule } from '../fee/entities/fee-rule.entity';
 import { FeeRuleTier } from '../fee/entities/fee-rule-tier.entity';
 import { Promotion } from '../fee/entities/promotion.entity';
 import { LimitRule } from '../limit/entities/limit-rule.entity';
+import { RefundRequest } from '../refund-requests/entities/refund-request.entity';
 import { Hold } from '../wallet/entities/hold.entity';
 import { LedgerEntry } from '../wallet/entities/ledger-entry.entity';
 import { TopUp } from '../wallet/entities/top-up.entity';
@@ -18,6 +19,7 @@ import { CreateTopUps1796688000000 } from './migrations/1796688000000-CreateTopU
 import { HardenTopUps1796774400000 } from './migrations/1796774400000-HardenTopUps';
 import { CreateFeeRulesAndCommissions1796889600000 } from './migrations/1796889600000-CreateFeeRulesAndCommissions';
 import { CreateLimitsAndAudit1796976000000 } from './migrations/1796976000000-CreateLimitsAndAudit';
+import { CreateRefundRequests1797062400000 } from './migrations/1797062400000-CreateRefundRequests';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -40,6 +42,7 @@ export default new DataSource({
     Commission,
     LimitRule,
     AuditLog,
+    RefundRequest,
   ],
   migrations: [
     CreateWalletLedger1796515200000,
@@ -48,6 +51,7 @@ export default new DataSource({
     HardenTopUps1796774400000,
     CreateFeeRulesAndCommissions1796889600000,
     CreateLimitsAndAudit1796976000000,
+    CreateRefundRequests1797062400000,
   ],
   synchronize: false,
 });
