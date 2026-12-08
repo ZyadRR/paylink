@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Hold } from './entities/hold.entity';
 import { LedgerEntry } from './entities/ledger-entry.entity';
+import { TopUp } from './entities/top-up.entity';
 import { Wallet } from './entities/wallet.entity';
 import { TypeOrmLedgerRepository } from './repositories/typeorm-ledger.repository';
 import { TypeOrmWalletRepository } from './repositories/typeorm-wallet.repository';
@@ -12,11 +13,13 @@ import {
   WALLET_TRANSACTION_RUNNER,
 } from './wallet.tokens';
 import { WalletService } from './wallet.service';
+import { WalletViewService } from './wallet-view.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Wallet, LedgerEntry, Hold])],
+  imports: [TypeOrmModule.forFeature([Wallet, LedgerEntry, Hold, TopUp])],
   providers: [
     WalletService,
+    WalletViewService,
     { provide: WALLET_REPOSITORY, useClass: TypeOrmWalletRepository },
     { provide: LEDGER_REPOSITORY, useClass: TypeOrmLedgerRepository },
     {
@@ -24,6 +27,6 @@ import { WalletService } from './wallet.service';
       useClass: TypeOrmWalletTransactionRunner,
     },
   ],
-  exports: [WalletService],
+  exports: [WalletService, WalletViewService],
 })
 export class WalletModule {}

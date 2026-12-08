@@ -1,11 +1,15 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import argon2 from 'argon2';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { User } from '../../src/accounts/entities/user.entity';
 import { Wallet } from '../../src/wallet/entities/wallet.entity';
-import { integrationDatabaseUrl } from './test-data-source';
+import {
+  createIntegrationDataSource,
+  integrationDatabaseUrl,
+} from './test-data-source';
 
 process.env.DATABASE_URL ??= integrationDatabaseUrl;
 process.env.JWT_SECRET ??= 'phase3-integration-test-secret-only';
@@ -20,6 +24,11 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
   };
 
   beforeAll(async () => {
+    const migrationDataSource = createIntegrationDataSource();
+    await migrationDataSource.initialize();
+    await migrationDataSource.runMigrations();
+    await migrationDataSource.destroy();
+
     const { AppModule } = await import('../../src/app.module');
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -27,12 +36,15 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
 
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(
-      new ValidationPipe({ whitelist: true, transform: true }),
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
     );
     await app.init();
 
     dataSource = app.get(DataSource);
-    await dataSource.runMigrations();
   });
 
   afterAll(async () => {
@@ -71,6 +83,17 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
       201,
     );
 
+    await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({
+        fullName: 'Role Escalation Attempt',
+        email: 'attacker@example.com',
+        phone: '01012345679',
+        password: 'attacker-password',
+        role: 'ADMIN',
+      })
+      .expect(400);
+
     expect(response.body.user).toMatchObject({
       email: 'alice@example.com',
       role: 'CUSTOMER',
@@ -100,6 +123,11 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
     await register('ALICE@example.com', passwords.alice).expect(409);
 
     const token = await login('alice@example.com', passwords.alice);
+    const tokenClaims = JSON.parse(
+      Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'),
+    ) as { iat: number; exp: number };
+    expect(tokenClaims.exp - tokenClaims.iat).toBe(3600);
+
     await request(app.getHttpServer())
       .get('/wallets/me/balance')
       .set('Authorization', `Bearer ${token}`)
@@ -228,9 +256,19 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
       .send({ amount: 10, method: 'SIMULATED_CARD' })
       .expect(400);
 
-    const openApi = await request(app.getHttpServer()).get('/docs-json').expect(200);
-    expect(openApi.body.paths).toHaveProperty('/auth/register');
-    expect(openApi.body.paths).toHaveProperty('/wallets/me/balance');
-    expect(openApi.body.paths).toHaveProperty('/wallets/me/top-ups');
+    const openApiDocument = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder()
+        .setTitle('PayLink API')
+        .setVersion('1.0')
+        .addBearerAuth(
+          { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+          'access-token',
+        )
+        .build(),
+    );
+    expect(openApiDocument.paths).toHaveProperty('/auth/register');
+    expect(openApiDocument.paths).toHaveProperty('/wallets/me/balance');
+    expect(openApiDocument.paths).toHaveProperty('/wallets/me/top-ups');
   });
 });

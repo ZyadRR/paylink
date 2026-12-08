@@ -4,8 +4,11 @@ import { User } from '../../src/accounts/entities/user.entity';
 import { BalanceBucket } from '../../src/wallet/domain/balance-bucket.enum';
 import { HoldStatus } from '../../src/wallet/domain/hold-status.enum';
 import { LedgerEntryType } from '../../src/wallet/domain/ledger-entry-type.enum';
+import { TopUpMethod } from '../../src/wallet/domain/top-up-method.enum';
+import { TopUpStatus } from '../../src/wallet/domain/top-up-status.enum';
 import { Hold } from '../../src/wallet/entities/hold.entity';
 import { LedgerEntry } from '../../src/wallet/entities/ledger-entry.entity';
+import { TopUp } from '../../src/wallet/entities/top-up.entity';
 import { Wallet } from '../../src/wallet/entities/wallet.entity';
 import { TypeOrmLedgerRepository } from '../../src/wallet/repositories/typeorm-ledger.repository';
 import { TypeOrmWalletRepository } from '../../src/wallet/repositories/typeorm-wallet.repository';
@@ -56,9 +59,16 @@ describe('WalletService (Postgres integration)', () => {
   });
 
   async function fund(amount: string): Promise<void> {
+    const topUp = await dataSource.getRepository(TopUp).save({
+      walletId,
+      amount,
+      method: TopUpMethod.SIMULATED_CARD,
+      status: TopUpStatus.SUCCEEDED,
+    });
+
     await service.credit(walletId, amount, {
       entryType: LedgerEntryType.TOPUP,
-      topupId: '1',
+      topupId: topUp.topUpId,
     });
   }
 

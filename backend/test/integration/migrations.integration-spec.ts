@@ -14,7 +14,12 @@ describe('database migrations (Postgres integration)', () => {
     await dataSource.destroy();
   });
 
-  it('runs the latest migration up, down, then up again', async () => {
+  it('runs the top-ups migration up, down, then up without removing Phase 2 schema', async () => {
+    const topUpsBefore = await dataSource.query(
+      `SELECT to_regclass('public.top_ups') AS name`,
+    );
+    expect(topUpsBefore[0]?.name).toBe('top_ups');
+
     const holdsBefore = await dataSource.query(
       `SELECT to_regclass('public.holds') AS name`,
     );
@@ -26,30 +31,47 @@ describe('database migrations (Postgres integration)', () => {
     );
     expect(triggerBefore).toHaveLength(1);
 
+    const topUpForeignKeyBefore = await dataSource.query(
+      `SELECT conname FROM pg_constraint
+       WHERE conname = 'fk_ledger_entries_topup_id'`,
+    );
+    expect(topUpForeignKeyBefore).toHaveLength(1);
+
     await dataSource.undoLastMigration();
+
+    const topUpsAfterDown = await dataSource.query(
+      `SELECT to_regclass('public.top_ups') AS name`,
+    );
+    expect(topUpsAfterDown[0]?.name).toBeNull();
+
+    const topUpForeignKeyAfterDown = await dataSource.query(
+      `SELECT conname FROM pg_constraint
+       WHERE conname = 'fk_ledger_entries_topup_id'`,
+    );
+    expect(topUpForeignKeyAfterDown).toHaveLength(0);
 
     const holdsAfterDown = await dataSource.query(
       `SELECT to_regclass('public.holds') AS name`,
     );
-    expect(holdsAfterDown[0]?.name).toBeNull();
+    expect(holdsAfterDown[0]?.name).toBe('holds');
 
     const triggerAfterDown = await dataSource.query(
       `SELECT tgname FROM pg_trigger
        WHERE tgname = 'trg_ledger_entries_immutable'`,
     );
-    expect(triggerAfterDown).toHaveLength(0);
+    expect(triggerAfterDown).toHaveLength(1);
 
     await dataSource.runMigrations();
 
-    const holdsAfterUp = await dataSource.query(
-      `SELECT to_regclass('public.holds') AS name`,
+    const topUpsAfterUp = await dataSource.query(
+      `SELECT to_regclass('public.top_ups') AS name`,
     );
-    expect(holdsAfterUp[0]?.name).toBe('holds');
+    expect(topUpsAfterUp[0]?.name).toBe('top_ups');
 
-    const triggerAfterUp = await dataSource.query(
-      `SELECT tgname FROM pg_trigger
-       WHERE tgname = 'trg_ledger_entries_immutable'`,
+    const topUpForeignKeyAfterUp = await dataSource.query(
+      `SELECT conname FROM pg_constraint
+       WHERE conname = 'fk_ledger_entries_topup_id'`,
     );
-    expect(triggerAfterUp).toHaveLength(1);
+    expect(topUpForeignKeyAfterUp).toHaveLength(1);
   });
 });

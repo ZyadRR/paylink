@@ -4,9 +4,11 @@ import { DataSource } from 'typeorm';
 import { User } from '../accounts/entities/user.entity';
 import { Hold } from '../wallet/entities/hold.entity';
 import { LedgerEntry } from '../wallet/entities/ledger-entry.entity';
+import { TopUp } from '../wallet/entities/top-up.entity';
 import { Wallet } from '../wallet/entities/wallet.entity';
 import { CreateWalletLedger1796515200000 } from './migrations/1796515200000-CreateWalletLedger';
 import { CreateWalletHolds1796601600000 } from './migrations/1796601600000-CreateWalletHolds';
+import { CreateTopUps1796688000000 } from './migrations/1796688000000-CreateTopUps';
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -17,10 +19,11 @@ if (!databaseUrl) {
 export default new DataSource({
   type: 'postgres',
   url: databaseUrl,
-  entities: [User, Wallet, LedgerEntry, Hold],
+  entities: [User, Wallet, LedgerEntry, Hold, TopUp],
   migrations: [
     CreateWalletLedger1796515200000,
     CreateWalletHolds1796601600000,
+    CreateTopUps1796688000000,
   ],
   synchronize: false,
 });
