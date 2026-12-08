@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Decimal from 'decimal.js';
 import { roundMoneyHalfUpToCents } from '../fee/domain/rounding';
@@ -40,6 +45,16 @@ export class CommissionService {
     fee: string | Decimal,
   ): Promise<CommissionRecord | null> {
     const serviceFee = this.parseFee(fee);
+
+    const existing = await this.commissions.findByPayment(paymentId);
+    if (existing) {
+      this.assertSameCommissionInputs(existing, agentWalletId, serviceFee);
+      if (serviceFee.isZero()) {
+        return existing.status === CommissionStatus.COMPLETED ? existing : null;
+      }
+      return this.converge(existing);
+    }
+
     if (serviceFee.isZero()) {
       return null;
     }
@@ -47,11 +62,6 @@ export class CommissionService {
     const amount = roundMoneyHalfUpToCents(serviceFee.times(this.rate));
     if (amount.isZero()) {
       return null;
-    }
-
-    const existing = await this.commissions.findByPayment(paymentId);
-    if (existing) {
-      return this.converge(existing, paymentId, agentWalletId, amount);
     }
 
     let record: CommissionRecord;
@@ -70,18 +80,28 @@ export class CommissionService {
       if (!winner) {
         throw error;
       }
-      return this.converge(winner, paymentId, agentWalletId, amount);
+      this.assertSameCommissionInputs(winner, agentWalletId, serviceFee);
+      return this.converge(winner);
     }
 
-    return this.creditAndComplete(record, paymentId, agentWalletId, amount);
+    return this.creditAndComplete(record);
   }
 
-  private async converge(
+  private assertSameCommissionInputs(
     record: CommissionRecord,
-    paymentId: string,
     agentWalletId: string,
-    amount: Decimal,
-  ): Promise<CommissionRecord> {
+    serviceFee: Decimal,
+  ): void {
+    const sameAgent = record.agentWalletId === agentWalletId;
+    const sameFee = new Decimal(record.feeAmount).equals(serviceFee);
+    if (!sameAgent || !sameFee) {
+      throw new ConflictException(
+        'Commission already exists for this payment with different details',
+      );
+    }
+  }
+
+  private async converge(record: CommissionRecord): Promise<CommissionRecord> {
     if (record.status === CommissionStatus.COMPLETED) {
       return record;
     }
@@ -90,27 +110,28 @@ export class CommissionService {
       record.commissionId,
     );
     if (credited) {
-      return this.commissions.save({ ...record, status: CommissionStatus.COMPLETED });
+      return this.commissions.save({
+        ...record,
+        status: CommissionStatus.COMPLETED,
+      });
     }
 
-    return this.creditAndComplete(record, paymentId, agentWalletId, amount);
+    // Retry uses stored inputs only (never new caller arguments).
+    return this.creditAndComplete(record);
   }
 
   private async creditAndComplete(
     record: CommissionRecord,
-    paymentId: string,
-    agentWalletId: string,
-    amount: Decimal,
   ): Promise<CommissionRecord> {
+    const amount = new Decimal(record.amount);
     try {
-      await this.walletService.credit(agentWalletId, amount, {
+      await this.walletService.credit(record.agentWalletId, amount, {
         entryType: LedgerEntryType.COMMISSION,
         commissionId: record.commissionId,
-        paymentId,
+        paymentId: record.paymentId,
       });
       return await this.commissions.save({
         ...record,
-        amount: amount.toFixed(2),
         status: CommissionStatus.COMPLETED,
       });
     } catch (error) {
