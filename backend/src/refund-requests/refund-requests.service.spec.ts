@@ -22,11 +22,15 @@ import { RefundRequestsService } from './refund-requests.service';
 
 class InMemoryRefundRequestsRepository implements RefundRequestsRepository {
   records = new Map<string, RefundRequestRecord>();
+  failCreateWith: unknown = null;
   private seq = 0;
 
   async create(
     fields: CreateRefundRequestFields,
   ): Promise<RefundRequestRecord> {
+    if (this.failCreateWith !== null) {
+      throw this.failCreateWith;
+    }
     this.seq += 1;
     const now = new Date('2026-12-08T12:00:00Z');
     const record: RefundRequestRecord = {
@@ -256,5 +260,82 @@ describe('RefundRequestsService', () => {
     await expect(
       service.create({ paymentId: 'abc', reason: 'bad id' }, alice),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects invalid payment ids and reasons before writing anything', async () => {
+    await expect(
+      service.create({ paymentId: '0', reason: 'Zero id' }, alice),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.create({ paymentId: 5 as never, reason: 'Wrong type' }, alice),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.create({ paymentId: '801', reason: '   ' }, alice),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.create({ paymentId: '802', reason: 'x'.repeat(256) }, alice),
+    ).rejects.toThrow(BadRequestException);
+    await expect(service.getById('0', alice)).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(repo.records.size).toBe(0);
+    expect(auditRepo.records).toHaveLength(0);
+  });
+
+  it('maps a database unique violation to Conflict and rethrows other create errors', async () => {
+    repo.failCreateWith = { code: '23505' };
+    await expect(
+      service.create({ paymentId: '803', reason: 'Duplicate' }, alice),
+    ).rejects.toThrow(ConflictException);
+
+    repo.failCreateWith = { driverError: { code: '23505' } };
+    await expect(
+      service.create({ paymentId: '804', reason: 'Duplicate' }, alice),
+    ).rejects.toThrow(ConflictException);
+
+    const failure = new Error('insert blew up');
+    repo.failCreateWith = failure;
+    await expect(
+      service.create({ paymentId: '805', reason: 'Boom' }, alice),
+    ).rejects.toBe(failure);
+
+    repo.failCreateWith = 'not an object';
+    await expect(
+      service.create({ paymentId: '806', reason: 'Boom' }, alice),
+    ).rejects.toBe('not an object');
+    expect(auditRepo.records).toHaveLength(0);
+  });
+
+  it('decides only existing PENDING requests and normalizes decision reasons', async () => {
+    await expect(
+      service.approve('999', {}, support),
+    ).rejects.toThrow(NotFoundException);
+
+    const req = await service.create(
+      { paymentId: '901', reason: 'Decision checks' },
+      alice,
+    );
+
+    await expect(
+      service.approve(req.refundRequestId, { reason: 5 as never }, support),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.approve(
+        req.refundRequestId,
+        { reason: 'x'.repeat(256) },
+        support,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const approved = await service.approve(
+      req.refundRequestId,
+      { reason: '   ' },
+      support,
+    );
+    expect(approved.status).toBe(RefundRequestStatus.APPROVED);
+    expect(
+      auditRepo.records.find((r) => r.action === 'REFUND_REQUEST_APPROVED')
+        ?.reason,
+    ).toBeNull();
   });
 });
