@@ -65,6 +65,10 @@ describe('TopUpService', () => {
         entryType: LedgerEntryType.TOPUP,
         topupId: '8',
       },
+      expect.objectContaining({
+        actorUserId: '7',
+        reason: 'wallet top-up',
+      }),
     );
     expect(repository.findOneBy).toHaveBeenCalledWith({ topUpId: '8' });
     expect(result).toMatchObject({

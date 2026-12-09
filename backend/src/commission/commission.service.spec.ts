@@ -96,6 +96,10 @@ describe('CommissionService', () => {
         commissionId: result?.commissionId,
         paymentId: 'pay-1',
       },
+      expect.objectContaining({
+        actorUserId: null,
+        reason: 'agent commission',
+      }),
     );
   });
 
@@ -284,11 +288,19 @@ describe('CommissionService', () => {
       status: CommissionStatus.COMPLETED,
     });
     expect(walletService.credit).toHaveBeenCalledTimes(1);
-    expect(walletService.credit).toHaveBeenCalledWith('agent-1', expect.anything(), {
-      entryType: LedgerEntryType.COMMISSION,
-      commissionId: '7',
-      paymentId: 'pay-1',
-    });
+    expect(walletService.credit).toHaveBeenCalledWith(
+      'agent-1',
+      expect.anything(),
+      {
+        entryType: LedgerEntryType.COMMISSION,
+        commissionId: '7',
+        paymentId: 'pay-1',
+      },
+      expect.objectContaining({
+        actorUserId: null,
+        reason: 'agent commission',
+      }),
+    );
   });
 
   it('leaves the commission FAILED when a retry credit fails again', async () => {

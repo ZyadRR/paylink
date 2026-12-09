@@ -57,7 +57,7 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
 
   beforeEach(async () => {
     await dataSource.query(
-      'TRUNCATE TABLE "ledger_entries", "top_ups", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
+      'TRUNCATE TABLE "audit_logs", "ledger_entries", "top_ups", "holds", "wallets", "users" RESTART IDENTITY CASCADE',
     );
   });
 
@@ -270,6 +270,47 @@ describe('Phase 3 account and wallet API (Postgres integration)', () => {
         where: { idempotencyKey: 'topup-retry-key' },
       }),
     ).toBe(1);
+  });
+
+  it('writes exactly one audit row for an idempotent top-up and attributes it to the authenticated user', async () => {
+    await register('alice@example.com', passwords.alice).expect(201);
+    const token = await login('alice@example.com', passwords.alice);
+    const alice = await dataSource.getRepository(User).findOneByOrFail({
+      email: 'alice@example.com',
+    });
+
+    const first = await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'audited-topup-key')
+      .send({ amount: '12.00', method: TopUpMethod.SIMULATED_CARD })
+      .expect(201);
+    const retry = await request(app.getHttpServer())
+      .post('/wallets/me/top-ups')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'audited-topup-key')
+      .send({ amount: '12.00', method: TopUpMethod.SIMULATED_CARD })
+      .expect(201);
+
+    expect(retry.body).toEqual(first.body);
+
+    const rows = (await dataSource.query(
+      `SELECT "actor_user_id", "action", "entity_type", "reason"
+       FROM "audit_logs" ORDER BY "id" ASC`,
+    )) as Array<{
+      actor_user_id: string | null;
+      action: string;
+      entity_type: string;
+      reason: string | null;
+    }>;
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actor_user_id: alice.userId,
+      action: 'WALLET_CREDIT',
+      entity_type: 'ledger_entry',
+      reason: 'wallet top-up',
+    });
   });
 
   it('recovers a PENDING top-up after a simulated crash and does not credit twice', async () => {
