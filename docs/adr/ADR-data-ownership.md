@@ -108,9 +108,5 @@ Other modules should import the module and inject the exported service. Examples
   - `refund_requests.payment_id`
 
   Add the foreign keys when the `payments` table exists. `holds.payment_id` is also a plain `BIGINT` for the same reason.
-- **Current internal exception to review.** `AdminConfigModule` registers `FeeRule`, `FeeRuleTier`, `Promotion` and `LimitRule` with TypeORM and writes them through its own repository. Under the strict wording of this ADR, admin configuration should call the owning fee/limit services instead of using direct table access. This is inside Student 1's area, but it should be reviewed before another student reuses the pattern.
-
-## Open questions / to confirm
-
-- Should `AdminConfigModule` be treated as a co-owner of the fee and limit tables, or should it be refactored to call `FeeService`/`LimitService`? TO CONFIRM with the team.
-- The exact service methods for Student 2's payment flow (which wallet/limit/fee calls it needs) are not defined yet. TO CONFIRM when the payments module is designed.
+- **Current internal exception (real behavior).** `AdminConfigModule` / `AdminConfigService` does **not** call `FeeService` or `LimitService`. It injects `AdminConfigRepository` and `AdminConfigTransactionRunner`, opens a transaction with `transactions.run(...)`, reads/writes `fee_rules`, `fee_rule_tiers`, `promotions` and `limit_rules` through the repository with the same `EntityManager`, and writes the audit row through `AuditService.record(..., manager)` in that same transaction. This is a deliberate exception inside Student 1's area: the config change and its audit row must commit or roll back together. Under the strict wording of this ADR this is direct table access by a non-owning module; it should not be reused by other students without review.
+- **Student 2 payment integration surface.** The exact service methods Student 2 will need for the payment flow are not designed in this repo yet. When payments are designed, Student 2 should use the exported services (`WalletService`, `FeeService`, `CommissionService`, `LimitService`, `AuditService`) rather than direct table access.
