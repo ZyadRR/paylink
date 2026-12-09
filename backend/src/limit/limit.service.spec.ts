@@ -86,6 +86,9 @@ describe('LimitService', () => {
       BadRequestException,
     );
     await expect(service.getLimits('')).rejects.toThrow(BadRequestException);
+    await expect(
+      service.getLimits(123 as unknown as string),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('throws NotFoundException when the rule is missing in storage', async () => {
