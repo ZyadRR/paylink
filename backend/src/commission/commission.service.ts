@@ -125,11 +125,19 @@ export class CommissionService {
   ): Promise<CommissionRecord> {
     const amount = new Decimal(record.amount);
     try {
-      await this.walletService.credit(record.agentWalletId, amount, {
-        entryType: LedgerEntryType.COMMISSION,
-        commissionId: record.commissionId,
-        paymentId: record.paymentId,
-      });
+      await this.walletService.credit(
+        record.agentWalletId,
+        amount,
+        {
+          entryType: LedgerEntryType.COMMISSION,
+          commissionId: record.commissionId,
+          paymentId: record.paymentId,
+        },
+        {
+          actorUserId: null,
+          reason: 'agent commission',
+        },
+      );
       return await this.commissions.save({
         ...record,
         status: CommissionStatus.COMPLETED,

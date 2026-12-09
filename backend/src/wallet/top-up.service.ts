@@ -116,10 +116,18 @@ export class TopUpService {
 
     if (!ledgerEntryId) {
       try {
-        const entry = await this.walletService.credit(topUp.walletId, amount, {
-          entryType: LedgerEntryType.TOPUP,
-          topupId: topUp.topUpId,
-        });
+        const entry = await this.walletService.credit(
+          topUp.walletId,
+          amount,
+          {
+            entryType: LedgerEntryType.TOPUP,
+            topupId: topUp.topUpId,
+          },
+          {
+            actorUserId: topUp.userId,
+            reason: 'wallet top-up',
+          },
+        );
         ledgerEntryId = entry.entryId;
       } catch (error) {
         const recovered = await this.findCredit(topUp.topUpId);
