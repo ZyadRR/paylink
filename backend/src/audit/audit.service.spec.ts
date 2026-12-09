@@ -124,4 +124,34 @@ describe('AuditService', () => {
       }),
     ).rejects.toThrow(BadRequestException);
   });
+
+  it('rejects identifiers longer than 64 characters and non-string reasons', async () => {
+    await expect(
+      service.record({
+        actorUserId: '1',
+        action: 'x'.repeat(65),
+        entityType: 'fee_rule',
+        entityId: '1',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.record({
+        actorUserId: '1',
+        action: 'FEE_RULE_UPDATED',
+        entityType: 'fee_rule',
+        entityId: '1',
+        reason: 5 as never,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.record({
+        actorUserId: '',
+        action: 'FEE_RULE_UPDATED',
+        entityType: 'fee_rule',
+        entityId: '1',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });
