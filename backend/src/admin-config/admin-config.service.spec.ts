@@ -451,4 +451,180 @@ describe('AdminConfigService', () => {
       ),
     ).rejects.toThrow(BadRequestException);
   });
+
+  it('returns NotFound for missing fee rules, limit rules and promotions', async () => {
+    repo.feeRules.delete(ServiceType.WATER);
+    await expect(
+      service.updateFeeRule(ServiceType.WATER, { fixedAmount: '1.00' }, '99'),
+    ).rejects.toThrow(NotFoundException);
+
+    repo.limitRules.delete(VerificationLevel.VERIFIED);
+    await expect(
+      service.updateLimitRule(
+        VerificationLevel.VERIFIED,
+        { dailyLimit: '10.00' },
+        '99',
+      ),
+    ).rejects.toThrow(NotFoundException);
+
+    await expect(
+      service.deactivatePromotion('999', {}, '99'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('rejects invalid limit level, empty updates and unsupported fee strategies', async () => {
+    await expect(
+      service.updateLimitRule('GOLD' as never, { dailyLimit: '10.00' }, '99'),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.updateLimitRule(VerificationLevel.BASIC, {}, '99'),
+    ).rejects.toThrow(BadRequestException);
+
+    repo.feeRules.set(ServiceType.WATER, {
+      ruleId: '9',
+      serviceType: ServiceType.WATER,
+      strategy: 'MYSTERY' as never,
+      fixedAmount: null,
+      percentage: null,
+      minimumAmount: null,
+      active: true,
+      tiers: [],
+    });
+    await expect(
+      service.updateFeeRule(ServiceType.WATER, { active: false }, '99'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('enforces the fields each fee strategy accepts', async () => {
+    const fixed = await service.updateFeeRule(
+      ServiceType.ELECTRICITY,
+      { active: false },
+      '99',
+    );
+    expect(fixed.active).toBe(false);
+    await expect(
+      service.updateFeeRule(
+        ServiceType.ELECTRICITY,
+        { tiers: [{ upToAmount: '10', feeAmount: '1' }] },
+        '99',
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.updateFeeRule(
+        ServiceType.MOBILE_TOPUP,
+        { fixedAmount: '1.00' },
+        '99',
+      ),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.updateFeeRule(ServiceType.MOBILE_TOPUP, {}, '99'),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.updateFeeRule(
+        ServiceType.INTERNET,
+        { fixedAmount: '1.00' },
+        '99',
+      ),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.updateFeeRule(ServiceType.INTERNET, {}, '99'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('validates money, percentage, date, id and tier inputs', async () => {
+    const invalidFixedAmounts: unknown[] = [
+      3,
+      'abc',
+      'Infinity',
+      '1.234',
+      '10000000000',
+    ];
+    for (const fixedAmount of invalidFixedAmounts) {
+      await expect(
+        service.updateFeeRule(
+          ServiceType.ELECTRICITY,
+          { fixedAmount: fixedAmount as string },
+          '99',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    }
+
+    const invalidPercentages: unknown[] = [2, 'abc', 'Infinity', '0.12345'];
+    for (const percentage of invalidPercentages) {
+      await expect(
+        service.updateFeeRule(
+          ServiceType.MOBILE_TOPUP,
+          { percentage: percentage as string },
+          '99',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    }
+
+    await expect(
+      service.updateFeeRule(ServiceType.INTERNET, { tiers: [] }, '99'),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.createPromotion(
+        {
+          serviceType: ServiceType.WATER,
+          feeAmount: '0.00',
+          startDate: 'not-a-date',
+          endDate: '2026-01-01T00:00:00Z',
+        },
+        '99',
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('lists, updates every mutable promotion field and rejects empty or inverted windows', async () => {
+    const created = await service.createPromotion(
+      {
+        serviceType: ServiceType.WATER,
+        feeAmount: '0.00',
+        startDate: '2026-06-01T00:00:00Z',
+        endDate: '2026-06-30T23:59:59Z',
+      },
+      '99',
+    );
+    await expect(service.listPromotions()).resolves.toHaveLength(1);
+
+    await expect(
+      service.updatePromotion('0', { active: false }, '99'),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.updatePromotion(created.promotionId, {}, '99'),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.updatePromotion(
+        created.promotionId,
+        { startDate: '2026-07-01T00:00:00Z' },
+        '99',
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const moved = await service.updatePromotion(
+      created.promotionId,
+      {
+        serviceType: ServiceType.ELECTRICITY,
+        startDate: '2026-06-02T00:00:00Z',
+        active: false,
+      },
+      '99',
+    );
+    expect(moved).toMatchObject({
+      serviceType: ServiceType.ELECTRICITY,
+      active: false,
+    });
+
+    const extended = await service.updatePromotion(
+      created.promotionId,
+      { feeAmount: '0.25', endDate: '2026-07-31T23:59:59Z' },
+      '99',
+    );
+    expect(extended.feeAmount).toBe('0.25');
+    expect(extended.endDate).toEqual(new Date('2026-07-31T23:59:59Z'));
+  });
 });
