@@ -331,6 +331,9 @@ describe('Phase 5 admin config, limits and audit (Postgres integration)', () => 
 
     const logs = await findAuditLogs();
     expect(logs).toHaveLength(5);
+    // Every admin mutation must attribute the authenticated ADMIN, never null.
+    expect(logs.map((log) => log.actor_user_id)).not.toContain(null);
+    expect(logs.every((log) => log.actor_user_id === adminId)).toBe(true);
     expect(logs[0]).toMatchObject({
       actor_user_id: adminId,
       action: 'FEE_RULE_UPDATED',
