@@ -4,16 +4,16 @@
 
 | Module | Requirements covered | What it does |
 | --- | --- | --- |
-| `accounts` + `auth` | FR-1, FR-2 | Registration/login with Argon2id and JWT; customers are created as BASIC; SUPPORT/ADMIN can approve BASIC → VERIFIED. |
-| `wallet` | FR-3, FR-4, FR-5 | Balance is computed from `ledger_entries`; available/held buckets; holds, release, charge, credit; simulated-card top-up; wallet history. |
-| `fee` | FR-16 | Fixed, percentage-with-minimum, tiered and promotion fees, read from PostgreSQL and calculated with `decimal.js`. |
-| `commission` | FR-17 | 40% of the service fee credited to the agent wallet when a payment completes; idempotent per payment. |
-| `limit` | FR-24 (data) | `LimitService` stores and serves BASIC/VERIFIED limits. Student 2 enforces the limits. |
-| `admin-config` | FR-24, FR-25 | ADMIN-only endpoints for fee rules, promotions and limit rules; every change is audited in the same transaction. |
-| `audit` | FR-25 | Append-only `audit_logs` table and reusable `AuditService`, with a trigger that blocks `UPDATE`/`DELETE`. |
-| `refund-requests` | FR-27 (request only) | A customer submits and reads refund requests; SUPPORT/ADMIN approve or reject a PENDING request. Approval only changes status and writes an audit row; it does not move money. |
+| `accounts` + `auth` | FR-1, FR-2 | Registration/login (Argon2id, JWT); customers start BASIC; SUPPORT/ADMIN approve BASIC → VERIFIED. |
+| `wallet` | FR-3, FR-4, FR-5 | Balances from `ledger_entries` (AVAILABLE/HELD); hold, release, charge, credit; simulated-card top-up; history. |
+| `fee` | FR-16 | Fixed, percentage-with-minimum, tiered and promotion fees from PostgreSQL, calculated with `decimal.js`. |
+| `commission` | FR-17 | 40% of the service fee credited to the agent wallet on completed payments; idempotent per payment. |
+| `limit` | FR-24 (data) | `LimitService` serves BASIC/VERIFIED limits. Student 2 enforces them. |
+| `admin-config` | FR-24, FR-25 | ADMIN-only fee/promotion/limit updates; each change is audited in the same transaction. |
+| `audit` | FR-25 | Append-only `audit_logs` and reusable `AuditService`; trigger blocks `UPDATE`/`DELETE`. |
+| `refund-requests` | FR-27 (request only) | Customer submits/reads own requests; SUPPORT/ADMIN decide PENDING requests. Approval changes status and writes an audit row only; no money movement. |
 
-FR-27's `Completed → Refunded` transition remains OPEN in the requirements and is deliberately not implemented.
+FR-27 `Completed → Refunded` is OPEN.
 
 ## Four key design decisions
 
