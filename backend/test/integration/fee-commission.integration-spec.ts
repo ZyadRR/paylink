@@ -174,6 +174,29 @@ describe('Phase 4 fees and commission (Postgres integration)', () => {
     );
     // Promotions are seeded config data, so remove only test-inserted rows.
     await dataSource.query('DELETE FROM "promotions"');
+    // Restore seeded fee configuration so this suite is independent of the
+    // admin-config suite, which mutates the same rows.
+    await dataSource.query(`
+      UPDATE "fee_rules"
+      SET "fixed_amount" = CASE "service_type"
+        WHEN 'ELECTRICITY' THEN 2.50
+        WHEN 'WATER' THEN 2.50
+        ELSE NULL
+      END,
+      "percentage" = CASE WHEN "service_type" = 'MOBILE_TOPUP' THEN 0.0150 ELSE NULL END,
+      "minimum_amount" = CASE WHEN "service_type" = 'MOBILE_TOPUP' THEN 1.00 ELSE NULL END,
+      "active" = TRUE
+    `);
+    await dataSource.query(`
+      DELETE FROM "fee_rule_tiers"
+      WHERE "rule_id" = (SELECT "rule_id" FROM "fee_rules" WHERE "service_type" = 'INTERNET')
+    `);
+    await dataSource.query(`
+      INSERT INTO "fee_rule_tiers" ("rule_id", "up_to_amount", "fee_amount")
+      SELECT "rule_id", 200.00, 2.00 FROM "fee_rules" WHERE "service_type" = 'INTERNET'
+      UNION ALL
+      SELECT "rule_id", NULL, 4.00 FROM "fee_rules" WHERE "service_type" = 'INTERNET'
+    `);
     feeRepository = new IntegrationFeeRulesRepository();
     commissionRepository = new IntegrationCommissionRepository(dataSource);
     feeService = new FeeService(feeRepository);
