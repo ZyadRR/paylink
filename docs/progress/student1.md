@@ -732,7 +732,7 @@ await this.audit.record(
 );
 ```
 
-- **Student 2 (Payments & Limits):** pass `manager` on payment lifecycle transitions (`INITIATED` → `FUNDS_HELD` → `COMPLETED`/`FAILED`/`UNKNOWN`) and pass optional `audit?: WalletAuditContext` (`{ actorUserId, reason }`) to `WalletService.hold`/`release`/`charge`/`credit`.
+- **Student 2 (Payments & Limits):** pass `manager` on payment lifecycle transitions (`INITIATED` → `FUNDS_HELD` → `COMPLETED`/`FAILED`/`UNKNOWN`) and pass the 4th `audit?: WalletAuditContext` argument (`{ actorUserId, reason }`) to every `WalletService.hold`/`release`/`charge`/`credit` you call. Use the authenticated user's `userId` for customer-initiated actions, never a body-supplied id, e.g. `{ actorUserId: user.userId, reason: 'payment funds held' }`; reserve `actorUserId: null` for system/background jobs. Two existing call sites already do this: `TopUpService` passes `{ actorUserId: topUp.userId, reason: 'wallet top-up' }` and `CommissionService` passes `{ actorUserId: null, reason: 'agent commission' }`.
 - **Student 3 (Biller catalog & Reconciliation):** pass `manager` when admins create/update/disable billers or services (FR-6) and when reconciliation flags/resolves exceptions.
 - **Student 4 (Support block/unblock & Ops):** pass `manager` on `block`/`unblock` account actions (FR-21).
 
@@ -758,7 +758,7 @@ await this.audit.record(
 
 - **Audit trigger vs `TRUNCATE`:** `trg_audit_logs_immutable` blocks row-level `UPDATE` and `DELETE`, not table-level `TRUNCATE` (same PostgreSQL behavior as `ledger_entries`). Production roles must not hold `TRUNCATE` privilege on `audit_logs`.
 - **No `payments` table yet:** `refund_requests.payment_id` is a `BIGINT` without a foreign key, so `POST /refund-requests` cannot verify yet that `paymentId` exists, belongs to the calling customer, or is in `COMPLETED` state. Student 2 must add that check and FK when `payments` is created.
-- **`TopUpService` and `CommissionService` actor wiring deferred:** `WalletService` now supports optional `WalletAuditContext` without breaking any existing callers or tests, while `TopUpService` and `CommissionService` remain unchanged because existing unit tests (`top-up.service.spec.ts` line 61 and `commission.service.spec.ts` lines 91, 287) strictly assert 3-argument `toHaveBeenCalledWith` calls on `walletService.credit` and Phase 1–4 tests were kept untouched.
+- **Wallet audit context wired for top-ups and commissions:** `TopUpService` now passes `{ actorUserId: topUp.userId, reason: 'wallet top-up' }` and `CommissionService` passes `{ actorUserId: null, reason: 'agent commission' }` as the 4th `WalletService.credit` argument. Existing spec assertions were tightened to `expect.objectContaining`, not weakened. Student 2 still has to pass the authenticated user's `userId` when it wires payment holds/releases/charges; there is no automatic actor propagation inside `WalletService`.
 - **`JwtAuthGuard` `accountStatus` check:** carried over from Phase 3/4 (owned by Student 4).
 
 ### TDD & bug-fix commits
@@ -774,13 +774,21 @@ await this.audit.record(
 - Part C (FR-27):
   - `3b566f5` — `test: add failing FR-27 refund request tests with compiling stubs` (red on assertions: 4 unit / 3 integration failures; fresh DB without `refund_requests`)
   - `c3eb235` — `feat: implement FR-27 refund requests and restore fee repository` (green)
+- Verification follow-ups (coverage, audit attribution, role matrix, docs):
+  - `c33ce20` — `test: cover phase 5 transaction runners in unit coverage`
+  - `7829c86` / `0a59fba` / `dd49d3b` / `06b5e23` — genuine branch coverage for admin config, refund requests, audit and limits
+  - `6945df3` — `test: avoid unbound transaction mock references`
+  - `51b1003` — `test: assert audit context for top-up and commission credits` (red on assertions)
+  - `7acc7c2` — `feat: pass audit context for top-up and commission credits` (green)
+  - `0e58531` — `test: cover refund request role matrix and JWT ownership`
+  - this commit — docs updated with final counts, Student 2 audit guide and limitations
 
 ### Verification (real output, from `backend/`)
 
 - `npm run lint` — passed (`0 warnings, 0 errors`, 140 files).
-- `npm run test:cov` — **19 suites, 141 tests passed** (up from 122); `71.24%` statements, `63.66%` branches, `69.59%` functions, `71.8%` lines (TypeORM repositories remain covered in `test:integration`, whose coverage is not merged).
-- `npm run test:integration` — **7 suites, 44 tests passed** against real Postgres 16 (up from 32), including all 7 migrations from a fresh schema (`schema:drop` + `migration:run`), `403` role enforcement across `CUSTOMER`/`SUPPORT`/`AGENT`, same-transaction audit + rollback on audit failure, `UPDATE`/`DELETE` blocking on `audit_logs`, immediate fee updates without restart, optional `WalletService` audit logging, and FR-27 refund request isolation and duplicate blocking.
+- `npm run test:cov` — **21 suites, 152 tests passed** (up from 122 at the Phase 4 tip); `75.83%` statements, `71.36%` branches, `71.42%` functions, `76.54%` lines (TypeORM repositories remain covered in `test:integration`, whose coverage is not merged). New Phase 5 service folders by line coverage: `admin-config` 99.45%, `audit` 100%, `limit` 100%, `refund-requests` 100%.
+- `npm run test:integration` — **7 suites, 46 tests passed** against real Postgres 16 (up from 32 at the Phase 4 tip), including all 7 migrations from a fresh schema (`schema:drop` + `migration:run`), `403` role enforcement across `CUSTOMER`/`SUPPORT`/`AGENT`, same-transaction audit + rollback on audit failure, `UPDATE`/`DELETE` blocking on `audit_logs`, immediate fee updates without restart, optional `WalletService` audit logging, one audit row per idempotent top-up attributed to the JWT user, and FR-27 refund request isolation, role matrix, JWT-only ownership and duplicate blocking.
 - `npm run build` — passed.
-- Mutation proofs verified (each failed as expected and restored cleanly via `git checkout -- <file>`): `403` guard removal, audit record removal (failing audit count and rollback), `trg_audit_logs_immutable` removal, stale fee repository cache, customer refund request read/approve checks, and duplicate `PENDING` refund request guard/index removal.
+- Mutation proofs verified (each failed as expected and restored cleanly via `git checkout -- <file>`): `403` guard removal, audit record removal (failing audit count and rollback), `trg_audit_logs_immutable` removal, stale fee repository cache, customer refund request read/approve checks, and duplicate `PENDING` refund request guard/index removal. Additional Phase 5 proofs: non-ascending tier acceptance in `AdminConfigService`, broken `23505` unique-violation mapping in `RefundRequestsService`, unformatted `dailyLimit` money in `LimitService`, oversized audit identifier allowance in `AuditService`, and removal of the top-up audit argument (integration audit row count drops to 0).
 
 
