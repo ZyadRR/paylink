@@ -244,4 +244,83 @@ describe('Phase 5 refund requests (FR-27, Postgres integration)', () => {
       '/refund-requests/{refundRequestId}/approve',
     );
   });
+
+  it('enforces refund request roles and takes ownership from the JWT, not the body', async () => {
+    const alice = await createUserAndLogin('CUSTOMER');
+    const bob = await createUserAndLogin('CUSTOMER');
+    const support = await createUserAndLogin('SUPPORT');
+    const admin = await createUserAndLogin('ADMIN');
+    const agent = await createUserAndLogin('AGENT');
+
+    await request(app.getHttpServer()).get('/refund-requests').expect(401);
+
+    for (const actor of [support, admin, agent]) {
+      await request(app.getHttpServer())
+        .post('/refund-requests')
+        .set('Authorization', `Bearer ${actor.token}`)
+        .send({ paymentId: '1001', reason: 'Not allowed' })
+        .expect(403);
+    }
+
+    await request(app.getHttpServer())
+      .post('/refund-requests')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ paymentId: '1001', reason: 'Spoof', userId: support.userId })
+      .expect(400);
+
+    const created = await request(app.getHttpServer())
+      .post('/refund-requests')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ paymentId: '1001', reason: 'Legitimate' })
+      .expect(201);
+    expect(created.body.userId).toBe(alice.userId);
+    expect(created.body.userId).not.toBe(support.userId);
+
+    await request(app.getHttpServer())
+      .get('/refund-requests')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/refund-requests/${created.body.refundRequestId}`)
+      .set('Authorization', `Bearer ${agent.token}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .patch(`/refund-requests/${created.body.refundRequestId}/approve`)
+      .set('Authorization', `Bearer ${agent.token}`)
+      .send({})
+      .expect(403);
+    await request(app.getHttpServer())
+      .patch(`/refund-requests/${created.body.refundRequestId}/reject`)
+      .set('Authorization', `Bearer ${agent.token}`)
+      .send({})
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .get(`/refund-requests/${created.body.refundRequestId}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get(`/refund-requests/${created.body.refundRequestId}`)
+      .set('Authorization', `Bearer ${support.token}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get(`/refund-requests/${created.body.refundRequestId}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get(`/refund-requests/${created.body.refundRequestId}`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(404);
+
+    await request(app.getHttpServer())
+      .patch(`/refund-requests/${created.body.refundRequestId}/approve`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({})
+      .expect(403);
+    await request(app.getHttpServer())
+      .patch(`/refund-requests/${created.body.refundRequestId}/approve`)
+      .set('Authorization', `Bearer ${support.token}`)
+      .send({})
+      .expect(200);
+  });
 });
