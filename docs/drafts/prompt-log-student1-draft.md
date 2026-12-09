@@ -2,7 +2,7 @@
 
 This is a facts-only draft. I will rewrite it in my own words and add it to the team's `docs/prompt-log.md` myself. It does not edit `docs/prompt-log.md`.
 
-Each entry records: the purpose of the prompt, what the AI produced, what was wrong or risky, how I checked it, and the commit hash that shows it. Where the repo has no hash or no proof, the entry says `TO CONFIRM`.
+Each entry records: the purpose of the prompt, what the AI produced, what was wrong or risky, how I checked it, and the commit hash that shows it. Where the repo has no hash or no proof, the entry states that explicitly.
 
 ---
 
@@ -27,7 +27,7 @@ Each entry records: the purpose of the prompt, what the AI produced, what was wr
 - **Purpose:** prove that two holds cannot overdraw one wallet.
 - **What the AI produced:** `hold`/`release`/`charge`/`credit`, a wallet row lock, and an integration test that runs two holds at the same time and checks one success/one `ConflictException`.
 - **What was wrong or risky:** the first concurrency test only checked the business outcome. It could pass even when the wallet lock was missing, so it did not prove the lock was used. The `hold` insert foreign-key wait could hide the missing lock.
-- **How I checked it:** removing the wallet `FOR UPDATE` was used as a regression experiment. The replacement test holds the wallet row in a separate transaction and checks `pg_stat_activity` for a session waiting on the wallet `FOR UPDATE` query. The replacement test fails without the lock and passes with it. The exact manual run of the first test without the lock is `TO CONFIRM` (no commit).
+- **How I checked it:** removing the wallet `FOR UPDATE` was used as a regression experiment. The replacement test holds the wallet row in a separate transaction and checks `pg_stat_activity` for a session waiting on the wallet `FOR UPDATE` query. The replacement test fails without the lock and passes with it. The exact manual run of the first version without the lock was a local experiment and was not committed (no commit hash).
 - **Commits:** `922de73` (initial hold tests), `9be1843` (deterministic wallet-lock test, ten-way hold test, concurrent release test).
 
 ## 4. Phase 3 — top-up double-credit risk
@@ -48,7 +48,7 @@ Each entry records: the purpose of the prompt, what the AI produced, what was wr
 - **What was wrong or risky:** implementation-first breaks TDD evidence; a migration missing from the data-source makes `migration:run` incomplete on a fresh database. The refactor is also not a true plugin system (the factory still branches on `strategy`).
 - **How I checked it:** fresh-database migration runs; the integration migration down/up test; and the unchanged tests across the refactor. The missing registration was fixed separately.
 - **Commits:** `dc3f818` (early implementation-first stash), `a204b3a` (test-first rewrite), `764b411` (simple implementation), `c915940` (Strategy refactor), `d1260fd` (register the fee migration), `176d6c1` (clean commission references before migration down/up).
-- **AI prompt text:** `TO CONFIRM` (not recorded in `docs/progress/student1.md`).
+- **AI prompt text (as sent in Phase 4):** "FeeService.calculate(serviceType, amount, date) using the STRATEGY pattern: fixed (2.50 for electricity and water), percentage with a minimum (mobile top-up: 1.5%, min 1.00), tiered (internet: 2.00 up to and including 200, 4.00 above), and a promotion that makes the fee 0 for a selected service between start/end dates. Rules live in the DATABASE (new migration: fee_rules, fee_rule_tiers, promotions, with default rules seeded in the migration), not in code, because FR-24 requires editing them without redeploying." and "Before the pattern refactor, show the simple if/else version, then the Strategy refactor, then critique your own refactor (what is unnecessary or risky). This is TDD evidence and a design-pattern note for the report."
 
 ## 6. Phase 4 — commission retry used new arguments
 
@@ -73,7 +73,7 @@ Each entry records: the purpose of the prompt, what the AI produced, what was wr
 - **What was wrong or risky / how it was checked:**
   - Coverage was raised with real tests, not by excluding files. `jest.config.ts` has no net change from the Phase 4 base.
   - Mutation proofs: tier ordering, `23505` mapping, money formatting, audit identifier length and top-up audit argument. Each was applied, observed to fail, and restored with `git checkout`.
-  - **A mutation was left in the working tree while a report said "clean":** `UserRole.CUSTOMER` was added to `@Roles` on refund approve and reject. It was restored with `git checkout`. There is no commit hash; this was a working-tree event. `TO CONFIRM` if a session log is needed as proof.
+  - **A mutation was left in the working tree while a report said "clean":** `UserRole.CUSTOMER` was added to `@Roles` on refund approve and reject. It was found with `git status` / `git diff` and restored with `git checkout`. There is no commit hash; this was a working-tree event, so there is no repository proof of it. The check afterwards was the committed test `"prevents a customer from reading or approving/rejecting another customer request, and moves zero money on approval"`: with `CUSTOMER` added it failed with `expected 403 "Forbidden", got 200 "OK"`, and it passed again after the restore.
 - **Commits:** `c33ce20`, `7829c86`, `0a59fba`, `dd49d3b`, `06b5e23`, `51b1003`, `7acc7c2`, `0e58531`, `bb70a62`.
 
 ## 9. Test-count reporting — wrong baseline of 78 unit tests
@@ -91,4 +91,4 @@ Each entry records: the purpose of the prompt, what the AI produced, what was wr
 - **What was wrong or risky:** the fee migration was missing from `data-source.ts` (see entry 5). Fresh-database migration runs were only verified when I ran them, not by CI.
 - **How I checked it:** `schema:drop` + `migration:run` on real PostgreSQL; the migration down/up integration test; the fix commit.
 - **Commits:** `d1260fd` (register the fee migration), `176d6c1` (migration down/up test).
-- **Exact proof of the manual fresh-DB runs:** `TO CONFIRM` (no separate commit).
+- **Exact proof of the manual fresh-DB runs:** my own by-hand check, not committed. I ran `CREATE DATABASE paylink_fresh`, `npm run migration:run`, confirmed `\dt` showed 13 tables, then ran `DROP DATABASE`. The related fixes are `d1260fd` and `176d6c1`; the manual check itself has no commit hash.
