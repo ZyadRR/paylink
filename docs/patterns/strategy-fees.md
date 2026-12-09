@@ -88,7 +88,13 @@ return { serviceType, fee: strategy.calculate(value), promotion: false };
 
 ## The AI prompt I used
 
-TO CONFIRM. `docs/progress/student1.md` records the refactor decision and the critique, but it does not contain the prompt text.
+The prompt text recorded for Phase 4 (as sent):
+
+> "FeeService.calculate(serviceType, amount, date) using the STRATEGY pattern: fixed (2.50 for electricity and water), percentage with a minimum (mobile top-up: 1.5%, min 1.00), tiered (internet: 2.00 up to and including 200, 4.00 above), and a promotion that makes the fee 0 for a selected service between start/end dates. Rules live in the DATABASE (new migration: fee_rules, fee_rule_tiers, promotions, with default rules seeded in the migration), not in code, because FR-24 requires editing them without redeploying."
+
+> "Before the pattern refactor, show the simple if/else version, then the Strategy refactor, then critique your own refactor (what is unnecessary or risky). This is TDD evidence and a design-pattern note for the report."
+
+The implementation was first green with the if/else version (`764b411`), then refactored to Strategy with the tests unchanged (`c915940`).
 
 ## My critique
 
