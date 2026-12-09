@@ -13,6 +13,9 @@ import { RefundRequestsModule } from './refund-requests/refund-requests.module';
 import { TopUpModule } from './wallet/top-up.module';
 import { WalletModule } from './wallet/wallet.module';
 import { WalletsController } from './wallet/wallets.controller';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+import { DatabaseModule } from './database/database.module';
 
 @Module({
   imports: [
@@ -26,12 +29,15 @@ import { WalletsController } from './wallet/wallets.controller';
     LimitModule,
     AdminConfigModule,
     RefundRequestsModule,
+    DatabaseModule,
   ],
   controllers: [
     AccountsController,
     WalletsController,
     AdminConfigController,
     RefundRequestsController,
+    AppController,
   ],
+  providers: [AppService],
 })
 export class ApiModule {}
