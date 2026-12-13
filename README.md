@@ -13,21 +13,31 @@ Bill-payment backend for the Year Work Project (electricity, water, mobile top-u
 
 ## Run the project
 
-You only need **Docker Desktop** and **Git**.
+You only need **Docker Desktop** and **Git**. Two commands:
 
 ```bash
-git clone https://github.com/ZyadRR/paylink.git
-cd paylink
+git clone https://github.com/ZyadRR/paylink.git && cd paylink
 docker compose up --build
 ```
 
-Then open http://localhost:3000. You should see `Hello World!`.
+This starts the app, applies the database migrations, and starts PostgreSQL and RabbitMQ. The mock billers are added by Student 3 and will start here too.
+
+| What | Where |
+|---|---|
+| API | http://localhost:3000 |
+| API documentation (OpenAPI) | http://localhost:3000/docs |
+| Health check | http://localhost:3000/health |
+| RabbitMQ management UI | http://localhost:15672 (user `paylink`, password `paylink`) |
 
 Stop it with `Ctrl + C`, and remove the containers and database volume with:
 
 ```bash
 docker compose down -v
 ```
+
+To see a dead SMS provider (hard case #5): `SMS_PROVIDER_MODE=down docker compose up --build`.
+
+Deploy, health check and rollback are described in `docs/deployment.md`. The load test is `perf/payments.k6.js`.
 
 ## Run tests and lint (without Docker)
 

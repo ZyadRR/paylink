@@ -1,11 +1,41 @@
 services:
   app:
     build: ./backend
+    image: paylink-backend:${APP_TAG:-latest}
     ports:
       - "3000:3000"
     environment:
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-paylink}:${RABBITMQ_PASS:-paylink}@rabbitmq:5672
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-real-deployments}
+      JWT_EXPIRES_IN: 1h
       PORT: 3000
+      # Simulated notification providers: set to "down" to demo hard case #5.
+      SMS_PROVIDER_MODE: ${SMS_PROVIDER_MODE:-ok}
+      NOTIFICATION_RETRY_DELAYS_MS: ${NOTIFICATION_RETRY_DELAYS_MS:-1000,5000}
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  # One-shot job: applies TypeORM migrations, then exits. The app waits for it.
+  migrate:
+    build:
+      context: ./backend
+      target: build
+    image: paylink-backend-migrate:${APP_TAG:-latest}
+    command: ["npm", "run", "migration:run"]
+    environment:
+      DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
     depends_on:
       db:
         condition: service_healthy
@@ -25,5 +55,23 @@ services:
       interval: 5s
       retries: 10
 
+  # Event broker for Notifications and Reconciliation. UI: http://localhost:15672
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-paylink}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-paylink}
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+
 volumes:
   pgdata:
+  rabbitmqdata:
