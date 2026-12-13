@@ -10,6 +10,13 @@ import { Promotion } from '../fee/entities/promotion.entity';
 import { LimitRule } from '../limit/entities/limit-rule.entity';
 import { RefundRequest } from '../refund-requests/entities/refund-request.entity';
 import { CreatePayments1797158400000 } from './migrations/1797158400000-CreatePayments';
+import { CreateNotificationsAndReconciliation1797244800000 } from './migrations/1797244800000-CreateNotificationsAndReconciliation';
+import { Notification } from '../notifications/entities/notification.entity';
+import {
+  ReconciliationDifference,
+  ReconciliationPaymentSnapshot,
+  ReconciliationRun,
+} from '../reconciliation/entities/reconciliation.entity';
 import { Payment } from '../payments/entities/payment.entity';
 import { Hold } from '../wallet/entities/hold.entity';
 import { LedgerEntry } from '../wallet/entities/ledger-entry.entity';
@@ -46,6 +53,10 @@ export default new DataSource({
     AuditLog,
     RefundRequest,
     Payment,
+    Notification,
+    ReconciliationPaymentSnapshot,
+    ReconciliationRun,
+    ReconciliationDifference,
   ],
   migrations: [
     CreateWalletLedger1796515200000,
@@ -56,6 +67,7 @@ export default new DataSource({
     CreateLimitsAndAudit1796976000000,
     CreateRefundRequests1797062400000,
     CreatePayments1797158400000,
+    CreateNotificationsAndReconciliation1797244800000,
   ],
   synchronize: false,
 });

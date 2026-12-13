@@ -36,9 +36,7 @@ export class NotificationsService {
   /** Never throws: a notification problem must not affect the payment. */
   async handle(event: PaymentEventMessage): Promise<void> {
     try {
-      const recipient = await this.recipients.resolve(
-        event.payment.customerId,
-      );
+      const recipient = await this.recipients.resolve(event.payment.customerId);
       if (!recipient) {
         this.logger.warn(
           `No recipient for customer ${event.payment.customerId}; skipping ${event.type}`,

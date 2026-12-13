@@ -60,9 +60,13 @@ export interface NotificationRepository {
   ): Promise<NotificationRecord | null>;
   update(
     id: string,
-    patch: Partial<Pick<NotificationRecord, 'status' | 'attempts' | 'lastError'>>,
+    patch: Partial<
+      Pick<NotificationRecord, 'status' | 'attempts' | 'lastError'>
+    >,
   ): Promise<void>;
-  findByPaymentReference(paymentReference: string): Promise<NotificationRecord[]>;
+  findByPaymentReference(
+    paymentReference: string,
+  ): Promise<NotificationRecord[]>;
 }
 
 export interface NotificationOptions {

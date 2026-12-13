@@ -1,9 +1,7 @@
 export const EVENTS_EXCHANGE = 'paylink.events';
 
 export type PaymentEventType =
-  | 'PaymentCompleted'
-  | 'PaymentFailed'
-  | 'PaymentUnknown';
+  'PaymentCompleted' | 'PaymentFailed' | 'PaymentUnknown';
 
 export const PAYMENT_ROUTING_KEYS: Record<PaymentEventType, string> = {
   PaymentCompleted: 'payment.completed',

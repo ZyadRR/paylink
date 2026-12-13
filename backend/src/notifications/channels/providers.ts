@@ -17,7 +17,9 @@ abstract class SimulatedProvider implements NotificationProvider {
     if ((process.env[this.modeEnv] ?? 'ok').toLowerCase() === 'down') {
       throw new Error(`${this.name} provider unavailable`);
     }
-    this.logger.log(`[${this.name}] to=${to} subject="${subject}" body="${body}"`);
+    this.logger.log(
+      `[${this.name}] to=${to} subject="${subject}" body="${body}"`,
+    );
     return Promise.resolve();
   }
 }

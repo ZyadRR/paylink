@@ -16,6 +16,12 @@ import { WalletsController } from './wallet/wallets.controller';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
+import { EventsModule } from './events/events.module';
+import { HealthModule } from './health/health.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { PaymentsModule } from './payments/payments.module';
+import { ReconciliationModule } from './reconciliation/reconciliation.module';
+import { SupportModule } from './support/support.module';
 
 @Module({
   imports: [
@@ -30,6 +36,12 @@ import { DatabaseModule } from './database/database.module';
     AdminConfigModule,
     RefundRequestsModule,
     DatabaseModule,
+    EventsModule,
+    PaymentsModule,
+    NotificationsModule,
+    ReconciliationModule,
+    SupportModule,
+    HealthModule,
   ],
   controllers: [
     AccountsController,

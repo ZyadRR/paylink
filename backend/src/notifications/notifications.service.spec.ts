@@ -36,7 +36,9 @@ class InMemoryNotificationRepository implements NotificationRepository {
 
   update(
     id: string,
-    patch: Partial<Pick<NotificationRecord, 'status' | 'attempts' | 'lastError'>>,
+    patch: Partial<
+      Pick<NotificationRecord, 'status' | 'attempts' | 'lastError'>
+    >,
   ) {
     const record = this.records.find((r) => r.id === id)!;
     Object.assign(record, patch);
@@ -136,7 +138,9 @@ describe('NotificationsService', () => {
   // Hard case #5: SMS provider is down, payment still completes, SMS is
   // retried 3 times and then marked UNDELIVERED. Other channels are unaffected.
   it('retries a failing SMS 3 times then marks it UNDELIVERED without throwing', async () => {
-    const smsDeliver = jest.fn().mockRejectedValue(new Error('SMS provider down'));
+    const smsDeliver = jest
+      .fn()
+      .mockRejectedValue(new Error('SMS provider down'));
     const sms = makeObserver('SMS', smsDeliver);
     const email = makeObserver('EMAIL');
 
@@ -159,7 +163,10 @@ describe('NotificationsService', () => {
     await build([makeObserver('SMS', deliver)]).handle(event());
 
     expect(deliver).toHaveBeenCalledTimes(2);
-    expect(repo.byChannel('SMS')).toMatchObject({ status: 'SENT', attempts: 2 });
+    expect(repo.byChannel('SMS')).toMatchObject({
+      status: 'SENT',
+      attempts: 2,
+    });
   });
 
   it('ignores a redelivered event instead of sending twice', async () => {
