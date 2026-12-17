@@ -1,3 +1,4 @@
+
 # PayLink
 
 ![CI](https://github.com/ZyadRR/paylink/actions/workflows/ci.yml/badge.svg)
@@ -58,3 +59,7 @@ Copy `.env.example` to `.env` for local settings. Never commit `.env`.
 ## Team workflow
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). In short: no direct pushes to `main`, every change goes through a pull request with one approval and a passing CI check.
+
+## Student 3 integration
+
+See [Student 3 billers and reconciliation](docs/student3-billers-reconciliation.md) and [Adapter/Factory and deployment comparison](docs/patterns/student3-adapter-factory.md).

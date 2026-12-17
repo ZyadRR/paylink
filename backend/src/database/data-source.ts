@@ -1,3 +1,4 @@
+
 import 'dotenv/config';
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
@@ -11,6 +12,12 @@ import { LimitRule } from '../limit/entities/limit-rule.entity';
 import { RefundRequest } from '../refund-requests/entities/refund-request.entity';
 import { CreatePayments1797158400000 } from './migrations/1797158400000-CreatePayments';
 import { Payment } from '../payments/entities/payment.entity';
+import { Biller } from '../billers/entities/biller.entity';
+import { BillerServiceEntity } from '../billers/entities/biller-service.entity';
+import { RequiredField } from '../billers/entities/required-field.entity';
+import { TopUpNetCallbackEvent } from '../billers/entities/topupnet-callback.entity';
+import { ReconciliationIssue } from '../reconciliation/entities/reconciliation-issue.entity';
+import { CreateBillersAndReconciliation1797240000000 } from './migrations/1797240000000-CreateBillersAndReconciliation';
 import { Hold } from '../wallet/entities/hold.entity';
 import { LedgerEntry } from '../wallet/entities/ledger-entry.entity';
 import { TopUp } from '../wallet/entities/top-up.entity';
@@ -46,6 +53,11 @@ export default new DataSource({
     AuditLog,
     RefundRequest,
     Payment,
+    Biller,
+    BillerServiceEntity,
+    RequiredField,
+    TopUpNetCallbackEvent,
+    ReconciliationIssue,
   ],
   migrations: [
     CreateWalletLedger1796515200000,
@@ -56,6 +68,7 @@ export default new DataSource({
     CreateLimitsAndAudit1796976000000,
     CreateRefundRequests1797062400000,
     CreatePayments1797158400000,
+    CreateBillersAndReconciliation1797240000000,
   ],
   synchronize: false,
 });

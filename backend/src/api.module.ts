@@ -1,3 +1,4 @@
+
 import { Module } from '@nestjs/common';
 import { AccountsModule } from './accounts/accounts.module';
 import { AccountsController } from './accounts/accounts.controller';
@@ -16,6 +17,9 @@ import { WalletsController } from './wallet/wallets.controller';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
+import { PaymentsModule } from './payments/payments.module';
+import { BillersModule } from './billers/billers.module';
+import { ReconciliationModule } from './reconciliation/reconciliation.module';
 
 @Module({
   imports: [
@@ -30,6 +34,9 @@ import { DatabaseModule } from './database/database.module';
     AdminConfigModule,
     RefundRequestsModule,
     DatabaseModule,
+    PaymentsModule,
+    BillersModule,
+    ReconciliationModule,
   ],
   controllers: [
     AccountsController,

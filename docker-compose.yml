@@ -1,3 +1,4 @@
+
 services:
   app:
     build: ./backend
@@ -6,9 +7,49 @@ services:
     environment:
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
       PORT: 3000
+      JWT_SECRET: ${JWT_SECRET:-local-dev-secret-change-before-production}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      ELECTROCO_BASE_URL: http://electroco:4001
+      AQUACO_BASE_URL: http://aquaco:4002/soap
+      TOPUPNET_BASE_URL: http://topupnet:4003
+      TOPUPNET_CALLBACK_SECRET: local-topupnet-callback-secret
+      ELECTROCO_HMAC_SECRET: local-electroco-secret
     depends_on:
       db:
         condition: service_healthy
+      electroco:
+        condition: service_started
+      aquaco:
+        condition: service_started
+      topupnet:
+        condition: service_started
+
+  electroco:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.js"]
+    volumes:
+      - ./backend/mocks:/app:ro
+    ports:
+      - "4001:4001"
+
+  aquaco:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.js"]
+    volumes:
+      - ./backend/mocks:/app:ro
+    ports:
+      - "4002:4002"
+
+  topupnet:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.js"]
+    volumes:
+      - ./backend/mocks:/app:ro
+    ports:
+      - "4003:4003"
 
   db:
     image: postgres:16
