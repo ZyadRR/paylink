@@ -1,0 +1,399 @@
+From 850cfda36146c4eea17d6cb259ac68cefea45e2f Mon Sep 17 00:00:00 2001
+From: Student 4 <student4@example.com>
+Date: Sun, 13 Dec 2026 15:40:29 +0000
+Subject: [PATCH 2/6] FR-23: implement notifications observer with retry and
+ undelivered status
+
+---
+ .../notifications/channels/channels.spec.ts   |  56 ++++++++
+ .../src/notifications/channels/channels.ts    |  23 ++++
+ .../src/notifications/channels/providers.ts   |  41 ++++++
+ .../channels/template-channel.ts              |  36 +++++
+ .../notifications/notification-templates.ts   |  38 +++++
+ .../notifications/notifications.service.ts    | 130 ++++++++++++++++++
+ .../src/notifications/notifications.tokens.ts |   7 +
+ 7 files changed, 331 insertions(+)
+ create mode 100644 backend/src/notifications/channels/channels.spec.ts
+ create mode 100644 backend/src/notifications/channels/channels.ts
+ create mode 100644 backend/src/notifications/channels/providers.ts
+ create mode 100644 backend/src/notifications/channels/template-channel.ts
+ create mode 100644 backend/src/notifications/notification-templates.ts
+ create mode 100644 backend/src/notifications/notifications.service.ts
+ create mode 100644 backend/src/notifications/notifications.tokens.ts
+
+diff --git a/backend/src/notifications/channels/channels.spec.ts b/backend/src/notifications/channels/channels.spec.ts
+new file mode 100644
+index 0000000..d1bee93
+--- /dev/null
++++ b/backend/src/notifications/channels/channels.spec.ts
+@@ -0,0 +1,56 @@
++import type { PaymentEventMessage } from '../../events/payment-event.message';
++import { EmailChannel, PushChannel, SmsChannel } from './channels';
++
++const base = {
++  eventId: 'e',
++  occurredAt: '2026-12-13T10:00:00.000Z',
++  payment: {
++    paymentReference: 'PAY-9',
++    customerId: '1',
++    agentId: null,
++    billerCode: 'AQUACO',
++    serviceCode: 'WATER',
++    accountReference: 'acc',
++    billerTransactionId: null,
++    amount: '50.00',
++    feeAmount: '2.50',
++    totalAmount: '52.50',
++    status: 'FAILED',
++    failureCode: 'AMOUNT_TOO_HIGH',
++    failureMessage: 'Amount exceeds bill',
++  },
++};
++
++describe('notification channels', () => {
++  const provider = { send: jest.fn().mockResolvedValue(undefined) };
++  const sms = new SmsChannel(provider);
++  const email = new EmailChannel(provider);
++  const push = new PushChannel(provider);
++  const recipient = { userId: '1', phone: '+2010', email: 'a@b.c' };
++
++  it('addresses each channel with the right contact', () => {
++    expect(sms.address(recipient)).toBe('+2010');
++    expect(email.address(recipient)).toBe('a@b.c');
++    expect(push.address(recipient)).toBe('user:1');
++  });
++
++  it('renders a failure message with the biller reason and payment reference', () => {
++    const event: PaymentEventMessage = { ...base, type: 'PaymentFailed' };
++    const { body } = sms.render(event);
++    expect(body).toContain('Amount exceeds bill');
++    expect(body).toContain('PAY-9');
++    expect(body).toContain('released');
++  });
++
++  it('does not send e-mail for an Unknown payment', () => {
++    const event: PaymentEventMessage = { ...base, type: 'PaymentUnknown' };
++    expect(email.wants(event)).toBe(false);
++    expect(sms.wants(event)).toBe(true);
++    expect(() => email.render(event)).toThrow('no template');
++  });
++
++  it('delegates delivery to the provider', async () => {
++    await sms.deliver({ to: '+2010', subject: 's', body: 'b' });
++    expect(provider.send).toHaveBeenCalledWith('+2010', 's', 'b');
++  });
++});
+diff --git a/backend/src/notifications/channels/channels.ts b/backend/src/notifications/channels/channels.ts
+new file mode 100644
+index 0000000..f0f7d83
+--- /dev/null
++++ b/backend/src/notifications/channels/channels.ts
+@@ -0,0 +1,23 @@
++import type { Recipient } from '../domain/notification.types';
++import { TemplateChannel } from './template-channel';
++
++export class SmsChannel extends TemplateChannel {
++  readonly channel = 'SMS' as const;
++  address(recipient: Recipient) {
++    return recipient.phone;
++  }
++}
++
++export class EmailChannel extends TemplateChannel {
++  readonly channel = 'EMAIL' as const;
++  address(recipient: Recipient) {
++    return recipient.email;
++  }
++}
++
++export class PushChannel extends TemplateChannel {
++  readonly channel = 'PUSH' as const;
++  address(recipient: Recipient) {
++    return `user:${recipient.userId}`;
++  }
++}
+diff --git a/backend/src/notifications/channels/providers.ts b/backend/src/notifications/channels/providers.ts
+new file mode 100644
+index 0000000..01a98eb
+--- /dev/null
++++ b/backend/src/notifications/channels/providers.ts
+@@ -0,0 +1,41 @@
++import { Injectable, Logger } from '@nestjs/common';
++
++export interface NotificationProvider {
++  send(to: string, subject: string, body: string): Promise<void>;
++}
++
++/**
++ * Simulated provider. MODE can be `ok` or `down`; `down` makes every call fail,
++ * which is how the demo and hard case #5 show a dead SMS provider.
++ */
++abstract class SimulatedProvider implements NotificationProvider {
++  protected abstract readonly name: string;
++  protected abstract readonly modeEnv: string;
++  private readonly logger = new Logger('Provider');
++
++  async send(to: string, subject: string, body: string): Promise<void> {
++    if ((process.env[this.modeEnv] ?? 'ok').toLowerCase() === 'down') {
++      throw new Error(`${this.name} provider unavailable`);
++    }
++    this.logger.log(`[${this.name}] to=${to} subject="${subject}" body="${body}"`);
++    return Promise.resolve();
++  }
++}
++
++@Injectable()
++export class SimulatedSmsProvider extends SimulatedProvider {
++  protected readonly name = 'SMS';
++  protected readonly modeEnv = 'SMS_PROVIDER_MODE';
++}
++
++@Injectable()
++export class SimulatedEmailProvider extends SimulatedProvider {
++  protected readonly name = 'EMAIL';
++  protected readonly modeEnv = 'EMAIL_PROVIDER_MODE';
++}
++
++@Injectable()
++export class SimulatedPushProvider extends SimulatedProvider {
++  protected readonly name = 'PUSH';
++  protected readonly modeEnv = 'PUSH_PROVIDER_MODE';
++}
+diff --git a/backend/src/notifications/channels/template-channel.ts b/backend/src/notifications/channels/template-channel.ts
+new file mode 100644
+index 0000000..ce3295b
+--- /dev/null
++++ b/backend/src/notifications/channels/template-channel.ts
+@@ -0,0 +1,36 @@
++import type { PaymentEventMessage } from '../../events/payment-event.message';
++import type {
++  NotificationChannelName,
++  OutgoingNotification,
++  PaymentEventObserver,
++  Recipient,
++} from '../domain/notification.types';
++import { NOTIFICATION_TEMPLATES } from '../notification-templates';
++import type { NotificationProvider } from './providers';
++
++export abstract class TemplateChannel implements PaymentEventObserver {
++  abstract readonly channel: NotificationChannelName;
++  abstract address(recipient: Recipient): string | null;
++
++  constructor(private readonly provider: NotificationProvider) {}
++
++  wants(event: PaymentEventMessage): boolean {
++    return Boolean(NOTIFICATION_TEMPLATES[event.type][this.channel]);
++  }
++
++  render(event: PaymentEventMessage) {
++    const template = NOTIFICATION_TEMPLATES[event.type][this.channel];
++    if (!template) {
++      throw new Error(`${this.channel} has no template for ${event.type}`);
++    }
++    return template(event);
++  }
++
++  deliver(notification: OutgoingNotification): Promise<void> {
++    return this.provider.send(
++      notification.to,
++      notification.subject,
++      notification.body,
++    );
++  }
++}
+diff --git a/backend/src/notifications/notification-templates.ts b/backend/src/notifications/notification-templates.ts
+new file mode 100644
+index 0000000..e4f8a42
+--- /dev/null
++++ b/backend/src/notifications/notification-templates.ts
+@@ -0,0 +1,38 @@
++import type { PaymentEventMessage } from '../events/payment-event.message';
++import type { NotificationChannelName } from './domain/notification.types';
++
++type Template = (event: PaymentEventMessage) => {
++  subject: string;
++  body: string;
++};
++
++const egp = (value: string) => `${value} EGP`;
++
++const COMPLETED: Template = ({ payment }) => ({
++  subject: 'Payment successful',
++  body: `Your ${payment.serviceCode.toLowerCase()} payment of ${egp(payment.amount)} (fee ${egp(payment.feeAmount)}) to ${payment.billerCode} succeeded. Ref ${payment.paymentReference}.`,
++});
++
++const FAILED: Template = ({ payment }) => ({
++  subject: 'Payment failed',
++  body: `Your payment of ${egp(payment.amount)} to ${payment.billerCode} failed${payment.failureMessage ? `: ${payment.failureMessage}` : ''}. Your funds are released. Ref ${payment.paymentReference}.`,
++});
++
++const UNKNOWN: Template = ({ payment }) => ({
++  subject: 'Payment is being verified',
++  body: `We have not received a final answer from ${payment.billerCode} for your payment of ${egp(payment.amount)}. Your funds stay on hold until we confirm. Ref ${payment.paymentReference}.`,
++});
++
++/**
++ * Templates live here, per event and channel. A missing entry means that
++ * channel does not notify for that event. Unknown payments only use SMS and
++ * push, e-mail is reserved for final results.
++ */
++export const NOTIFICATION_TEMPLATES: Record<
++  PaymentEventMessage['type'],
++  Partial<Record<NotificationChannelName, Template>>
++> = {
++  PaymentCompleted: { SMS: COMPLETED, EMAIL: COMPLETED, PUSH: COMPLETED },
++  PaymentFailed: { SMS: FAILED, EMAIL: FAILED, PUSH: FAILED },
++  PaymentUnknown: { SMS: UNKNOWN, PUSH: UNKNOWN },
++};
+diff --git a/backend/src/notifications/notifications.service.ts b/backend/src/notifications/notifications.service.ts
+new file mode 100644
+index 0000000..dc778ba
+--- /dev/null
++++ b/backend/src/notifications/notifications.service.ts
+@@ -0,0 +1,130 @@
++import { Inject, Injectable, Logger } from '@nestjs/common';
++import type { PaymentEventMessage } from '../events/payment-event.message';
++import type {
++  NotificationOptions,
++  NotificationRepository,
++  PaymentEventObserver,
++  RecipientResolver,
++} from './domain/notification.types';
++import {
++  NOTIFICATION_OBSERVERS,
++  NOTIFICATION_OPTIONS,
++  NOTIFICATION_REPOSITORY,
++  RECIPIENT_RESOLVER,
++} from './notifications.tokens';
++
++/**
++ * Observer pattern: this service is the subject, each channel is an observer.
++ * A new channel only has to implement PaymentEventObserver and be registered
++ * in NotificationsModule. Nothing here changes.
++ */
++@Injectable()
++export class NotificationsService {
++  private readonly logger = new Logger(NotificationsService.name);
++
++  constructor(
++    @Inject(NOTIFICATION_REPOSITORY)
++    private readonly repository: NotificationRepository,
++    @Inject(RECIPIENT_RESOLVER)
++    private readonly recipients: RecipientResolver,
++    @Inject(NOTIFICATION_OPTIONS)
++    private readonly options: NotificationOptions,
++    @Inject(NOTIFICATION_OBSERVERS)
++    private readonly observers: PaymentEventObserver[],
++  ) {}
++
++  /** Never throws: a notification problem must not affect the payment. */
++  async handle(event: PaymentEventMessage): Promise<void> {
++    try {
++      const recipient = await this.recipients.resolve(
++        event.payment.customerId,
++      );
++      if (!recipient) {
++        this.logger.warn(
++          `No recipient for customer ${event.payment.customerId}; skipping ${event.type}`,
++        );
++        return;
++      }
++
++      await Promise.all(
++        this.observers
++          .filter((observer) => observer.wants(event))
++          .map(async (observer) => {
++            const to = observer.address(recipient);
++            if (!to) return;
++            await this.dispatch(observer, event, to);
++          }),
++      );
++    } catch (error) {
++      this.logger.error(
++        `Notification handling failed for ${event.payment.paymentReference}: ${this.messageOf(error)}`,
++      );
++    }
++  }
++
++  getForPayment(paymentReference: string) {
++    return this.repository.findByPaymentReference(paymentReference);
++  }
++
++  private async dispatch(
++    observer: PaymentEventObserver,
++    event: PaymentEventMessage,
++    to: string,
++  ): Promise<void> {
++    const content = observer.render(event);
++    const record = await this.repository.createIfAbsent({
++      paymentReference: event.payment.paymentReference,
++      eventType: event.type,
++      channel: observer.channel,
++      recipient: to,
++      subject: content.subject,
++      body: content.body,
++    });
++    if (!record) {
++      return; // already handled: the broker redelivered the event
++    }
++
++    let lastError = '';
++    for (let attempt = 1; attempt <= this.options.maxAttempts; attempt++) {
++      try {
++        await observer.deliver({ to, ...content });
++        await this.repository.update(record.id, {
++          status: 'SENT',
++          attempts: attempt,
++          lastError: null,
++        });
++        return;
++      } catch (error) {
++        lastError = this.messageOf(error);
++        await this.repository.update(record.id, {
++          attempts: attempt,
++          lastError,
++        });
++        if (attempt < this.options.maxAttempts) {
++          await this.sleep(this.delayBefore(attempt + 1));
++        }
++      }
++    }
++
++    await this.repository.update(record.id, { status: 'UNDELIVERED' });
++    this.logger.warn(
++      `${observer.channel} for ${event.payment.paymentReference} is UNDELIVERED after ${this.options.maxAttempts} attempts: ${lastError}`,
++    );
++  }
++
++  private delayBefore(attempt: number): number {
++    const delays = this.options.retryDelaysMs;
++    if (delays.length === 0) return 0;
++    return delays[Math.min(attempt - 2, delays.length - 1)];
++  }
++
++  private sleep(ms: number): Promise<void> {
++    return ms > 0
++      ? new Promise((resolve) => setTimeout(resolve, ms))
++      : Promise.resolve();
++  }
++
++  private messageOf(error: unknown): string {
++    return error instanceof Error ? error.message : String(error);
++  }
++}
+diff --git a/backend/src/notifications/notifications.tokens.ts b/backend/src/notifications/notifications.tokens.ts
+new file mode 100644
+index 0000000..012bf09
+--- /dev/null
++++ b/backend/src/notifications/notifications.tokens.ts
+@@ -0,0 +1,7 @@
++export const NOTIFICATION_REPOSITORY = Symbol('NOTIFICATION_REPOSITORY');
++export const RECIPIENT_RESOLVER = Symbol('RECIPIENT_RESOLVER');
++export const NOTIFICATION_OPTIONS = Symbol('NOTIFICATION_OPTIONS');
++export const NOTIFICATION_OBSERVERS = Symbol('NOTIFICATION_OBSERVERS');
++export const SMS_PROVIDER = Symbol('SMS_PROVIDER');
++export const EMAIL_PROVIDER = Symbol('EMAIL_PROVIDER');
++export const PUSH_PROVIDER = Symbol('PUSH_PROVIDER');
+-- 
+2.43.0
+

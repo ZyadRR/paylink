@@ -1,0 +1,74 @@
+From 9b198024685abfa97844e400a2cf9d7b86995376 Mon Sep 17 00:00:00 2001
+From: Student 4 <student4@example.com>
+Date: Sun, 13 Dec 2026 15:44:48 +0000
+Subject: [PATCH 3/6] fix: make payments and fraud compile (429 exception,
+ import type) - Student 2 code
+
+---
+ backend/src/fraud/fraud.service.spec.ts          | 7 ++-----
+ backend/src/fraud/rules/velocity.rule.ts         | 2 +-
+ backend/src/fraud/too-many-requests.exception.ts | 8 ++++++++
+ backend/src/payments/payment.service.ts          | 4 ++--
+ 4 files changed, 13 insertions(+), 8 deletions(-)
+ create mode 100644 backend/src/fraud/too-many-requests.exception.ts
+
+diff --git a/backend/src/fraud/fraud.service.spec.ts b/backend/src/fraud/fraud.service.spec.ts
+index 6645c70..17428b3 100644
+--- a/backend/src/fraud/fraud.service.spec.ts
++++ b/backend/src/fraud/fraud.service.spec.ts
+@@ -1,8 +1,5 @@
+-import {
+-  BadRequestException,
+-  ForbiddenException,
+-  TooManyRequestsException,
+-} from '@nestjs/common';
++import { BadRequestException, ForbiddenException } from '@nestjs/common';
++import { TooManyRequestsException } from './too-many-requests.exception';
+ import { FraudService } from './fraud.service';
+ const context = (overrides = {}) => ({
+   customerId: '1',
+diff --git a/backend/src/fraud/rules/velocity.rule.ts b/backend/src/fraud/rules/velocity.rule.ts
+index b1a3bbd..5e90ed4 100644
+--- a/backend/src/fraud/rules/velocity.rule.ts
++++ b/backend/src/fraud/rules/velocity.rule.ts
+@@ -1,4 +1,4 @@
+-import { TooManyRequestsException } from '@nestjs/common';
++import { TooManyRequestsException } from '../too-many-requests.exception';
+ import { ChainedFraudRule, FraudContext } from '../fraud-rule.interface';
+ export class VelocityRule extends ChainedFraudRule {
+   protected validate(c: FraudContext): void {
+diff --git a/backend/src/fraud/too-many-requests.exception.ts b/backend/src/fraud/too-many-requests.exception.ts
+new file mode 100644
+index 0000000..2f804f8
+--- /dev/null
++++ b/backend/src/fraud/too-many-requests.exception.ts
+@@ -0,0 +1,8 @@
++import { HttpException, HttpStatus } from '@nestjs/common';
++
++/** HTTP 429. NestJS has no built-in exception class for it. */
++export class TooManyRequestsException extends HttpException {
++  constructor(message: string) {
++    super(message, HttpStatus.TOO_MANY_REQUESTS);
++  }
++}
+diff --git a/backend/src/payments/payment.service.ts b/backend/src/payments/payment.service.ts
+index a949e1a..7396cb2 100644
+--- a/backend/src/payments/payment.service.ts
++++ b/backend/src/payments/payment.service.ts
+@@ -25,11 +25,11 @@ import { PaymentStatus } from './payment-status.enum';
+ import { assertPaymentTransition } from './state/payment-state';
+ import {
+   BILLER_ADAPTER_REGISTRY,
+-  BillerAdapterRegistry,
++  type BillerAdapterRegistry,
+ } from './ports/biller-registry.port';
+ import {
+   PAYMENT_EVENT_PUBLISHER,
+-  PaymentEventPublisher,
++  type PaymentEventPublisher,
+ } from './payment-events';
+ 
+ const BILLER_TIMEOUT_MS = 10_000;
+-- 
+2.43.0
+

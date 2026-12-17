@@ -1,0 +1,373 @@
+From 83acce324368463752fa2cb8c09850c05b4d78b3 Mon Sep 17 00:00:00 2001
+From: Student 4 <student4@example.com>
+Date: Sun, 13 Dec 2026 15:39:44 +0000
+Subject: [PATCH 1/6] FR-23: add failing tests for notification retry and
+ undelivered (hard case #5)
+
+---
+ backend/src/events/event-bus.ts               |  14 ++
+ backend/src/events/payment-event.message.ts   |  39 ++++
+ .../domain/notification.types.ts              |  72 +++++++
+ .../notifications.service.spec.ts             | 204 ++++++++++++++++++
+ 4 files changed, 329 insertions(+)
+ create mode 100644 backend/src/events/event-bus.ts
+ create mode 100644 backend/src/events/payment-event.message.ts
+ create mode 100644 backend/src/notifications/domain/notification.types.ts
+ create mode 100644 backend/src/notifications/notifications.service.spec.ts
+
+diff --git a/backend/src/events/event-bus.ts b/backend/src/events/event-bus.ts
+new file mode 100644
+index 0000000..82a2f4d
+--- /dev/null
++++ b/backend/src/events/event-bus.ts
+@@ -0,0 +1,14 @@
++export const EVENT_BUS = Symbol('EVENT_BUS');
++
++export type EventHandler = (message: unknown) => Promise<void>;
++
++export interface EventBus {
++  publish(routingKey: string, message: unknown): Promise<void>;
++  /** Durable queue bound to the given routing keys. Handler errors dead-letter the message. */
++  subscribe(
++    queue: string,
++    routingKeys: string[],
++    handler: EventHandler,
++  ): Promise<void>;
++  isConnected(): boolean;
++}
+diff --git a/backend/src/events/payment-event.message.ts b/backend/src/events/payment-event.message.ts
+new file mode 100644
+index 0000000..f064930
+--- /dev/null
++++ b/backend/src/events/payment-event.message.ts
+@@ -0,0 +1,39 @@
++export const EVENTS_EXCHANGE = 'paylink.events';
++
++export type PaymentEventType =
++  | 'PaymentCompleted'
++  | 'PaymentFailed'
++  | 'PaymentUnknown';
++
++export const PAYMENT_ROUTING_KEYS: Record<PaymentEventType, string> = {
++  PaymentCompleted: 'payment.completed',
++  PaymentFailed: 'payment.failed',
++  PaymentUnknown: 'payment.unknown',
++};
++
++export const ALL_PAYMENT_ROUTING_KEYS = Object.values(PAYMENT_ROUTING_KEYS);
++
++/**
++ * The wire format of a payment lifecycle event. It is a plain JSON snapshot,
++ * so consumers (Notifications, Reconciliation) never import the Payment entity.
++ */
++export interface PaymentEventMessage {
++  eventId: string;
++  type: PaymentEventType;
++  occurredAt: string;
++  payment: {
++    paymentReference: string;
++    customerId: string;
++    agentId: string | null;
++    billerCode: string;
++    serviceCode: string;
++    accountReference: string;
++    billerTransactionId: string | null;
++    amount: string;
++    feeAmount: string;
++    totalAmount: string;
++    status: string;
++    failureCode: string | null;
++    failureMessage: string | null;
++  };
++}
+diff --git a/backend/src/notifications/domain/notification.types.ts b/backend/src/notifications/domain/notification.types.ts
+new file mode 100644
+index 0000000..669f6c0
+--- /dev/null
++++ b/backend/src/notifications/domain/notification.types.ts
+@@ -0,0 +1,72 @@
++import type { PaymentEventMessage } from '../../events/payment-event.message';
++
++export type NotificationChannelName = 'SMS' | 'EMAIL' | 'PUSH';
++export type NotificationStatus = 'PENDING' | 'SENT' | 'UNDELIVERED';
++
++export interface Recipient {
++  userId: string;
++  phone: string | null;
++  email: string | null;
++}
++
++export interface RecipientResolver {
++  resolve(customerId: string): Promise<Recipient | null>;
++}
++
++export interface OutgoingNotification {
++  to: string;
++  subject: string;
++  body: string;
++}
++
++/** Observer: every channel watches payment events and decides if it cares. */
++export interface PaymentEventObserver {
++  readonly channel: NotificationChannelName;
++  wants(event: PaymentEventMessage): boolean;
++  address(recipient: Recipient): string | null;
++  render(event: PaymentEventMessage): { subject: string; body: string };
++  /** Throws when the provider fails. */
++  deliver(notification: OutgoingNotification): Promise<void>;
++}
++
++export interface NotificationRecord {
++  id: string;
++  paymentReference: string;
++  eventType: string;
++  channel: NotificationChannelName;
++  recipient: string;
++  subject: string;
++  body: string;
++  status: NotificationStatus;
++  attempts: number;
++  lastError: string | null;
++  createdAt: Date;
++  updatedAt: Date;
++}
++
++export interface CreateNotificationInput {
++  paymentReference: string;
++  eventType: string;
++  channel: NotificationChannelName;
++  recipient: string;
++  subject: string;
++  body: string;
++}
++
++export interface NotificationRepository {
++  /** Returns null when this (payment, event, channel) was already recorded. */
++  createIfAbsent(
++    input: CreateNotificationInput,
++  ): Promise<NotificationRecord | null>;
++  update(
++    id: string,
++    patch: Partial<Pick<NotificationRecord, 'status' | 'attempts' | 'lastError'>>,
++  ): Promise<void>;
++  findByPaymentReference(paymentReference: string): Promise<NotificationRecord[]>;
++}
++
++export interface NotificationOptions {
++  maxAttempts: number;
++  /** Delay before attempt 2, 3, ... in ms. The last value repeats. */
++  retryDelaysMs: number[];
++}
+diff --git a/backend/src/notifications/notifications.service.spec.ts b/backend/src/notifications/notifications.service.spec.ts
+new file mode 100644
+index 0000000..d920e60
+--- /dev/null
++++ b/backend/src/notifications/notifications.service.spec.ts
+@@ -0,0 +1,204 @@
++import type { PaymentEventMessage } from '../events/payment-event.message';
++import type {
++  CreateNotificationInput,
++  NotificationChannelName,
++  NotificationRecord,
++  NotificationRepository,
++  PaymentEventObserver,
++  Recipient,
++  RecipientResolver,
++} from './domain/notification.types';
++import { NotificationsService } from './notifications.service';
++
++class InMemoryNotificationRepository implements NotificationRepository {
++  records: NotificationRecord[] = [];
++
++  createIfAbsent(input: CreateNotificationInput) {
++    const exists = this.records.some(
++      (r) =>
++        r.paymentReference === input.paymentReference &&
++        r.eventType === input.eventType &&
++        r.channel === input.channel,
++    );
++    if (exists) return Promise.resolve(null);
++    const record: NotificationRecord = {
++      ...input,
++      id: String(this.records.length + 1),
++      status: 'PENDING',
++      attempts: 0,
++      lastError: null,
++      createdAt: new Date(),
++      updatedAt: new Date(),
++    };
++    this.records.push(record);
++    return Promise.resolve(record);
++  }
++
++  update(
++    id: string,
++    patch: Partial<Pick<NotificationRecord, 'status' | 'attempts' | 'lastError'>>,
++  ) {
++    const record = this.records.find((r) => r.id === id)!;
++    Object.assign(record, patch);
++    return Promise.resolve();
++  }
++
++  findByPaymentReference(paymentReference: string) {
++    return Promise.resolve(
++      this.records.filter((r) => r.paymentReference === paymentReference),
++    );
++  }
++
++  byChannel(channel: NotificationChannelName) {
++    return this.records.find((r) => r.channel === channel)!;
++  }
++}
++
++function makeObserver(
++  channel: NotificationChannelName,
++  deliver: jest.Mock = jest.fn().mockResolvedValue(undefined),
++): PaymentEventObserver & { deliver: jest.Mock } {
++  return {
++    channel,
++    wants: () => true,
++    address: (r: Recipient) =>
++      channel === 'SMS' ? r.phone : channel === 'EMAIL' ? r.email : r.userId,
++    render: (e: PaymentEventMessage) => ({
++      subject: `${channel} ${e.type}`,
++      body: `${channel} body ${e.payment.paymentReference}`,
++    }),
++    deliver,
++  };
++}
++
++function event(type: PaymentEventMessage['type'] = 'PaymentCompleted') {
++  return {
++    eventId: 'evt-1',
++    type,
++    occurredAt: '2026-12-13T10:00:00.000Z',
++    payment: {
++      paymentReference: 'PAY-1',
++      customerId: '7',
++      agentId: null,
++      billerCode: 'ELECTROCO',
++      serviceCode: 'ELECTRICITY',
++      accountReference: '123',
++      billerTransactionId: 'B-1',
++      amount: '100.00',
++      feeAmount: '2.50',
++      totalAmount: '102.50',
++      status: type === 'PaymentFailed' ? 'FAILED' : 'COMPLETED',
++      failureCode: null,
++      failureMessage: null,
++    },
++  } satisfies PaymentEventMessage;
++}
++
++describe('NotificationsService', () => {
++  const recipient: Recipient = {
++    userId: '7',
++    phone: '+201000000007',
++    email: 'u7@example.com',
++  };
++  let repo: InMemoryNotificationRepository;
++  let resolver: RecipientResolver;
++
++  const build = (observers: PaymentEventObserver[]) =>
++    new NotificationsService(
++      repo,
++      resolver,
++      { maxAttempts: 3, retryDelaysMs: [0, 0] },
++      observers,
++    );
++
++  beforeEach(() => {
++    repo = new InMemoryNotificationRepository();
++    resolver = { resolve: jest.fn().mockResolvedValue(recipient) };
++  });
++
++  it('notifies every channel that wants the event and marks them SENT', async () => {
++    const sms = makeObserver('SMS');
++    const email = makeObserver('EMAIL');
++    const push = makeObserver('PUSH');
++
++    await build([sms, email, push]).handle(event());
++
++    expect(repo.records.map((r) => [r.channel, r.status])).toEqual([
++      ['SMS', 'SENT'],
++      ['EMAIL', 'SENT'],
++      ['PUSH', 'SENT'],
++    ]);
++    expect(sms.deliver).toHaveBeenCalledWith(
++      expect.objectContaining({ to: recipient.phone }),
++    );
++  });
++
++  // Hard case #5: SMS provider is down, payment still completes, SMS is
++  // retried 3 times and then marked UNDELIVERED. Other channels are unaffected.
++  it('retries a failing SMS 3 times then marks it UNDELIVERED without throwing', async () => {
++    const smsDeliver = jest.fn().mockRejectedValue(new Error('SMS provider down'));
++    const sms = makeObserver('SMS', smsDeliver);
++    const email = makeObserver('EMAIL');
++
++    await expect(build([sms, email]).handle(event())).resolves.toBeUndefined();
++
++    expect(smsDeliver).toHaveBeenCalledTimes(3);
++    const smsRecord = repo.byChannel('SMS');
++    expect(smsRecord.status).toBe('UNDELIVERED');
++    expect(smsRecord.attempts).toBe(3);
++    expect(smsRecord.lastError).toBe('SMS provider down');
++    expect(repo.byChannel('EMAIL').status).toBe('SENT');
++  });
++
++  it('stops retrying as soon as a retry succeeds', async () => {
++    const deliver = jest
++      .fn()
++      .mockRejectedValueOnce(new Error('blip'))
++      .mockResolvedValueOnce(undefined);
++
++    await build([makeObserver('SMS', deliver)]).handle(event());
++
++    expect(deliver).toHaveBeenCalledTimes(2);
++    expect(repo.byChannel('SMS')).toMatchObject({ status: 'SENT', attempts: 2 });
++  });
++
++  it('ignores a redelivered event instead of sending twice', async () => {
++    const sms = makeObserver('SMS');
++    const service = build([sms]);
++
++    await service.handle(event());
++    await service.handle(event());
++
++    expect(sms.deliver).toHaveBeenCalledTimes(1);
++    expect(repo.records).toHaveLength(1);
++  });
++
++  it('skips observers that do not want the event', async () => {
++    const sms = { ...makeObserver('SMS'), wants: () => false };
++
++    await build([sms]).handle(event('PaymentUnknown'));
++
++    expect(sms.deliver).not.toHaveBeenCalled();
++    expect(repo.records).toHaveLength(0);
++  });
++
++  it('skips a channel when the recipient has no address for it', async () => {
++    resolver = {
++      resolve: jest.fn().mockResolvedValue({ ...recipient, phone: null }),
++    };
++    const sms = makeObserver('SMS');
++
++    await build([sms]).handle(event());
++
++    expect(sms.deliver).not.toHaveBeenCalled();
++  });
++
++  it('does nothing when the recipient cannot be resolved', async () => {
++    resolver = { resolve: jest.fn().mockResolvedValue(null) };
++    const sms = makeObserver('SMS');
++
++    await build([sms]).handle(event());
++
++    expect(sms.deliver).not.toHaveBeenCalled();
++  });
++});
+-- 
+2.43.0
+
