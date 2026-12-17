@@ -25,11 +25,11 @@ import { PaymentStatus } from './payment-status.enum';
 import { assertPaymentTransition } from './state/payment-state';
 import {
   BILLER_ADAPTER_REGISTRY,
-  BillerAdapterRegistry,
+ type BillerAdapterRegistry,
 } from './ports/biller-registry.port';
 import {
   PAYMENT_EVENT_PUBLISHER,
-  PaymentEventPublisher,
+ type PaymentEventPublisher,
 } from './payment-events';
 
 const BILLER_TIMEOUT_MS = 10_000;

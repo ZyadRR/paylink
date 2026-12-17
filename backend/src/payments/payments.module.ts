@@ -9,6 +9,7 @@ import { FraudService } from '../fraud/fraud.service';
 import { Payment } from './entities/payment.entity';
 import { PaymentsController } from './payments.controller';
 import { PaymentService } from './payment.service';
+import { AuthModule } from '../auth/auth.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([Payment, User]),
@@ -16,6 +17,7 @@ import { PaymentService } from './payment.service';
     FeeModule,
     LimitModule,
     CommissionModule,
+    AuthModule
   ],
   controllers: [PaymentsController],
   providers: [PaymentService, FraudService],

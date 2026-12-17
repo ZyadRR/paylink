@@ -1,4 +1,4 @@
-import { TooManyRequestsException } from '@nestjs/common';
+import { TooManyRequestsException } from '../too-many-requests.exception';
 import { ChainedFraudRule, FraudContext } from '../fraud-rule.interface';
 export class VelocityRule extends ChainedFraudRule {
   protected validate(c: FraudContext): void {

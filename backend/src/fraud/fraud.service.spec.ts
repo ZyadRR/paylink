@@ -1,8 +1,9 @@
 import {
   BadRequestException,
   ForbiddenException,
-  TooManyRequestsException,
+
 } from '@nestjs/common';
+import { TooManyRequestsException } from './too-many-requests.exception';
 import { FraudService } from './fraud.service';
 const context = (overrides = {}) => ({
   customerId: '1',
