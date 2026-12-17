@@ -14,6 +14,15 @@ import { HardenTopUps1796774400000 } from '../../src/database/migrations/1796774
 import { CreateFeeRulesAndCommissions1796889600000 } from '../../src/database/migrations/1796889600000-CreateFeeRulesAndCommissions';
 import { CreateLimitsAndAudit1796976000000 } from '../../src/database/migrations/1796976000000-CreateLimitsAndAudit';
 import { CreateRefundRequests1797062400000 } from '../../src/database/migrations/1797062400000-CreateRefundRequests';
+import { CreatePayments1797158400000 } from '../../src/database/migrations/1797158400000-CreatePayments';
+import { CreateNotificationsAndReconciliation1797244800000 } from '../../src/database/migrations/1797244800000-CreateNotificationsAndReconciliation';
+import { Notification } from '../../src/notifications/entities/notification.entity';
+import { Payment } from '../../src/payments/entities/payment.entity';
+import {
+  ReconciliationDifference,
+  ReconciliationPaymentSnapshot,
+  ReconciliationRun,
+} from '../../src/reconciliation/entities/reconciliation.entity';
 import { Hold } from '../../src/wallet/entities/hold.entity';
 import { LedgerEntry } from '../../src/wallet/entities/ledger-entry.entity';
 import { TopUp } from '../../src/wallet/entities/top-up.entity';
@@ -40,6 +49,11 @@ export function createIntegrationDataSource(): DataSource {
       LimitRule,
       AuditLog,
       RefundRequest,
+      Payment,
+      Notification,
+      ReconciliationPaymentSnapshot,
+      ReconciliationRun,
+      ReconciliationDifference,
     ],
     migrations: [
       CreateWalletLedger1796515200000,
@@ -49,6 +63,8 @@ export function createIntegrationDataSource(): DataSource {
       CreateFeeRulesAndCommissions1796889600000,
       CreateLimitsAndAudit1796976000000,
       CreateRefundRequests1797062400000,
+      CreatePayments1797158400000,
+      CreateNotificationsAndReconciliation1797244800000,
     ],
     synchronize: false,
   });
