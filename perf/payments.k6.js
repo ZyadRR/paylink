@@ -6,7 +6,7 @@
 // daily limit), so 6,000 payments need >= 1,200 customers. setup() creates them,
 // tops up their wallets, and logs them in. Needs the mock billers running.
 //
-// Env: USERS (default 2000), BILLER_CODE, SERVICE_CODE, ACCOUNT_REF, RATE (100), DURATION (60s)
+// Env: TOKENS_FILE (optional), USERS (default 2000), BILLER_CODE, SERVICE_CODE, ACCOUNT_REF, RATE (100), DURATION (60s)
 import http from 'k6/http';
 import { check } from 'k6';
 import { Counter } from 'k6/metrics';
@@ -20,6 +20,9 @@ const SERVICE = __ENV.SERVICE_CODE || 'ELECTRICITY';
 const ACCOUNT = __ENV.ACCOUNT_REF || '1000001';
 
 const json = { headers: { 'Content-Type': 'application/json' } };
+// Optional shortcut: a JSON array of ready JWTs (see docs/analysis-quality-attributes.md).
+// Skips registration and login, which are slow because passwords are hashed with argon2.
+const PRESEEDED = __ENV.TOKENS_FILE ? JSON.parse(open(__ENV.TOKENS_FILE)) : null;
 const doubleSpendSuspects = new Counter('payments_unexpected_status');
 
 export const options = {
@@ -37,6 +40,7 @@ export const options = {
   thresholds: {
     http_req_failed: ['rate<0.01'],
     http_req_duration: ['p(95)<2000'],
+    'http_req_duration{name:payment}': ['p(95)<2000'],
     checks: ['rate>0.99'],
   },
 };
@@ -49,6 +53,19 @@ function authed(token, idempotencyKey) {
 
 export function setup() {
   const run = Date.now();
+  if (PRESEEDED) {
+    for (let i = 0; i < PRESEEDED.length; i += 50) {
+      http.batch(
+        PRESEEDED.slice(i, i + 50).map((t) => [
+          'POST',
+          `${BASE}/wallets/me/top-ups`,
+          JSON.stringify({ amount: '1000.00', method: 'SIMULATED_CARD' }),
+          authed(t),
+        ]),
+      );
+    }
+    return { tokens: PRESEEDED, run };
+  }
   const tokens = [];
   for (let start = 0; start < USERS; start += 50) {
     const batch = [];
@@ -99,7 +116,7 @@ export default function (data) {
   const res = http.post(
     `${BASE}/payments`,
     JSON.stringify({ billerCode: BILLER, serviceCode: SERVICE, accountReference: ACCOUNT }),
-    authed(token, key),
+    { ...authed(token, key), tags: { name: 'payment' } },
   );
   const ok = check(res, { 'payment accepted (2xx)': (r) => r.status >= 200 && r.status < 300 });
   if (!ok) doubleSpendSuspects.add(1);
@@ -107,12 +124,20 @@ export default function (data) {
 
 export function handleSummary(data) {
   const m = data.metrics;
+  const seconds = parseInt(DURATION, 10);
+  const pay = m['http_req_duration{name:payment}'];
+  const started = m.iterations ? m.iterations.values.count : 0;
+  const dropped = m.dropped_iterations ? m.dropped_iterations.values.count : 0;
   const summary = {
-    requests: m.http_reqs.values.count,
-    ratePerSecond: m.http_reqs.values.rate,
-    failedRate: m.http_req_failed.values.rate,
-    p95Ms: m.http_req_duration.values['p(95)'],
-    p99Ms: m.http_req_duration.values['p(99)'],
+    targetRatePerSecond: RATE,
+    durationSeconds: seconds,
+    paymentsTarget: RATE * seconds,
+    paymentsStarted: started,
+    paymentsNotStartedForLackOfVUs: dropped,
+    achievedStartedPerSecond: Number((started / seconds).toFixed(1)),
+    failedRateAllRequests: m.http_req_failed.values.rate,
+    paymentP95Ms: pay ? pay.values['p(95)'] : null,
+    paymentP99Ms: pay ? pay.values['p(99)'] : null,
   };
   return {
     stdout: `\nPERF RESULT ${JSON.stringify(summary, null, 2)}\n`,

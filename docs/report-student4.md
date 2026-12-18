@@ -35,7 +35,8 @@ Notification retry: commit `FR-23: add failing tests for notification retry and 
 | Line coverage (whole project) | 71.13% (gate: 70%) |
 | Migrations on a clean PostgreSQL 16 | all 9 apply |
 | Built app against real Postgres + RabbitMQ | `/health` returns `ok`, both consumer queues have a live consumer |
-| 100 payments/s for 60 s | **not measured yet**, see `docs/analysis-quality-attributes.md` |
+| 100 payments/s for 60 s | **Not met on a 1 vCPU test machine**: about 46 per second started, 2,782 completed. 40 per second held for the full minute (p95 3.9 s). Needs a re-run on the team's own computer. Details in `docs/analysis-quality-attributes.md`. |
+| Zero double charges, zero negative balances under load | Held in both runs (5,181 completed payments, 0 duplicates, 0 double-charged holds, 0 negative ledger buckets) |
 
 ## Known limits
 
