@@ -294,4 +294,76 @@ AI helped with Phase 1 diagrams (after review found 14 missing/wrong items), Nes
 
 Red/green/refactor only counts when the red test runs and fails at an assertion (not a missing module); mutation checks must fail then be restored (403/audit guard, immutability trigger, stale fee cache, refund guards, tier ordering, unique-violation mapping, money formatting, audit limits, top-up audit argument); concurrency is checked against real PostgreSQL, `pg_stat_activity` and row locks, not just mocks; idempotency is checked with same-key, concurrent and crash-recovery tests; fresh-database migration runs (`schema:drop` + `migration:run`, down/up integration test) catch unregistered migrations; unit tests with mocks do not catch DI/startup errors, so integration boots the app; and `git status`/`git diff` are read after AI edits and mutation experiments (this caught the left-in mutation and wrong stash). The team rule also forbids giving passwords, real data or teammates' code to AI tools.
 
+## 8. Requirements status, open decisions and Definition of Done
+
+### 8.1 Open decisions and questions
+
+- **Limits basis (owner: Mohamed Bahaa's fraud check).** The brief does not settle whether single/daily limits count the bill only or bill + service fee. TO CONFIRM (Mohamed Bahaa): decide and align `AmountLimitRule`, `PaymentService`, tests and requirements.
+- **FR-27 `Completed → Refunded`.** TO CONFIRM (Youssef Mohamed): only a refund *request* exists; approval writes status + audit, moves zero money, and does not change payment state. Decide with the TA whether `Completed → Refunded` is in scope; if yes add the money movement/state transition/ownership checks, otherwise mark it out of scope.
+- **Missing payment foreign keys.** `payments` now exists on `origin/main`, but `commissions.payment_id`, `ledger_entries.payment_id`, `holds.payment_id` and `refund_requests.payment_id` remain plain `BIGINT`. TO FILL (Youssef Mohamed): add a migration and tests for those foreign keys (coordinating with Mohamed Bahaa's `payments` table).
+- **Immutability gap.** TO CONFIRM (Youssef Mohamed): `trg_ledger_entries_immutable` and `trg_audit_logs_immutable` block row `UPDATE`/`DELETE` only; the integration test proves `TRUNCATE` is allowed. Either restrict production DB roles/document the residual risk or add a statement-level guard.
+- **Agent-assisted top-up (FR-4).** `docs/progress/student1.md` records that only simulated-card top-up is implemented. TO CONFIRM (team): add the agent path or record it as knowingly descoped.
+- **Direct `users` table access.** `PaymentService`, `SupportService` and notification recipient resolution bypass module ownership for `users`. TO CONFIRM (team): approve a documented exception or refactor through `AccountsService`.
+- **Account blocking enforcement.** `JwtAuthGuard` checks JWT only; login does not reject blocked accounts, and only the payment fraud rule rejects blocked customers. TO CONFIRM (team): decide whether blocked users must be refused at login and other APIs.
+- **Daily-limit concurrency and UNKNOWN scheduler.** Student 2's own checklist lists a race between simultaneous daily-limit checks, and no 1/5/15-minute `UNKNOWN` retry worker was found. TO CONFIRM (Mohamed Bahaa): close or explicitly defer both.
+- **Day boundary/timezone and rounding.** FR section 7 proposed but team did not visibly confirm timezone for daily limits and percentage-fee rounding; current fee tests use UTC inclusive promotion boundaries and half-up rounding. TO CONFIRM (Mohamed Bahaa / Youssef Mohamed): record the team decision.
+- **Biller administration and docs.** TO FILL (Youssef Shafey): add ADMIN role checks and edit/disable biller endpoints (or document scope), update the reconciliation endpoint list to match `origin/main` controllers, and confirm optional NetCo FR-15 status.
+- **Course title/code and lead roles.** TO CONFIRM (team): official course title/code; TO FILL (roles): three lead-role names, differing from Phase 1.
+- **Delivery items.** TO FILL (team): merge prompt-log drafts, record missing tool names/Student 3 entries, render and check report page count/PDF, record demo video, add instructor/TAs and create the final tag.
+
+### 8.2 Definition of Done checklist (from `docs/drafts/team-split.md`)
+
+| # | Definition of Done item | Status | Evidence / remaining gap |
+|---:|---|---|---|
+| 1 | `docker compose up` starts app, DB, mock billers and broker | Partial | `origin/main` compose defines all; report says not run with Docker; local compose only app+db |
+| 2 | README has two run commands | Partial | `origin/main` README has clone and `docker compose up --build`; not executed/verified in this task |
+| 3 | 6 modules + Fraud + Reconciliation working | Partial | Modules/code exist on `origin/main`; full end-to-end proof, biller tests and some hard cases missing |
+| 4 | 20+ endpoints with OpenAPI | Partial | Student 4 reports 31 generated endpoints; 37 route decorators counted read-only; not regenerated here; biller admin auth gaps |
+| 5 | 10+ tables and migrations in repo | Done | 10 migration files / 21 `CREATE TABLE` statements counted from `git ls-tree`/`git show` on origin/main (local: 7/12); fresh-database run not re-executed here |
+| 6 | All 8 hard-case tests green | Partial | #4 ran and passed locally; #5/#7 teammate-reported; #1–#3 gaps; #6/#8 missing |
+| 7 | Coverage ≥70% shown in pipeline | Partial | Local 76.54% lines vs Jest 70% threshold; origin/main CI has 70% gate + artifact and reported 71.13%; whole-code not domain-only, no CI artifact attached |
+| 8 | TDD evidence for 3 features in git history | Done | Local commit pairs for holds (`922de73`→`2290b87`), fees (`a204b3a`→`764b411`→`c915940`), admin/audit/refunds (`b50750d`→`49cf1ae`, etc.); caveats in 4.3; Student 2/3 lack TDD order |
+| 9 | 5 patterns with notes and folder table | Partial | Notes and folder table exist; Observer prompt/critique has TODOs; Adapter/Factory note lacks AI prompt/critique; biller tests missing |
+| 10 | 3 ADRs + analysis page | Partial | All 3 ADRs and analysis exist; communication ADR still Proposed; measured analysis is on unmerged load-results branch |
+| 11 | Notifications and Reconciliation event-driven in compose | Partial | RabbitMQ/compose/consumers/tests exist on main; full Docker run unverified; Student 3/Platform reconciliation docs conflict |
+| 12 | ElectroCo v2 works + changed-files list | Partial | `/v2`, piasters, HMAC code present; no changed-files list, tests or executed demo → TO FILL (Youssef Shafey) |
+| 13 | Push to main deploys locally + health check + rollback doc | Partial | Workflow/`scripts/deploy.sh`/`docs/deployment.md` exist; report says not run with Docker → TO CONFIRM (Zyad Ramy) |
+| 14 | Deployment comparison | Missing | Only single-process/adapter/broker trade-offs; no local vs two cloud options → TO FILL (Youssef Shafey) |
+| 15 | Report ≤15 pages + PDF uploaded | Partial | This draft exists; page count not rendered and PDF not uploaded → TO FILL (team) |
+| 16 | 8-minute demo video | Missing | No video/file evidence found → TO FILL (team) |
+| 17 | Prompt log: 5+ new entries incl. 5 rejected/fixed | Partial | S1 draft 10 (9 issues), S4 draft 6 (5 issues), S2 3 rows on main, S3 0; drafts not merged and tools incomplete |
+| 18 | Repo adds instructor/TAs + final tag | Missing | `git tag -l` returned no tags; collaborator list not inspectable here → TO FILL (team) |
+
+## 9. Appendix — evidence and commands (Youssef Mohamed, Mohamed Bahaa, Youssef Shafey, Zyad Ramy)
+
+### 9.1 Commit evidence table
+
+| Commit(s) | Student / area | What it proves |
+|---|---|---|
+| `b0d769f` → `35cef95` → `f55321b`; `6dbe88d` → `d60a24c` | Youssef Mohamed / ledger | Red/green/cleanup ledger sequence (red failed at module resolution) and numeric-money rejection fix |
+| `922de73` → `2290b87` → `9be1843` | Youssef Mohamed / wallet holds | Red/green hold implementation, then deterministic row-lock, ten-way hold and concurrent release tests (hard case #4) |
+| `6a4eebe` → `663669a`; `d1260fd` | Youssef Mohamed / top-ups & migration | Idempotency/recovery hardening; registered missing fee migration in data-source |
+| `a204b3a` → `764b411` → `c915940`; `16c8508` → `157d347` | Youssef Mohamed / fees & commission | If/else implementation, Strategy refactor, commission retry fix; early implementation-first stash `dc3f818` is a caveat |
+| `b50750d` → `49cf1ae`; `2bd40bd` → `93948c2`; `3b566f5` → `c3eb235` | Youssef Mohamed / admin, audit, refunds | Red/green FR-24/25/27 and wallet audit context; coverage/role follow-ups `c33ce20`..`bb70a62` |
+| `12efe0c` → `a9fe704` | Zyad Ramy / notifications | Failing notification retry/undelivered tests then observer implementation (hard case #5) |
+| `8472631`, `241e5a0`, `c02ca24` | Mohamed Bahaa / payments & fraud | Payment/fraud implementation, compile fixes, then payment tests (implementation precedes tests; merged in `870fbc3`) |
+| `52e556f` (merged `e83ea39`) | Youssef Shafey / billers | Single biller/reconciliation feature commit; no specs found under billers/mocks |
+| `d32e4fb`, `1290882`, `061c8ff` | Zyad Ramy / platform & DevOps | Event bus, reconciliation, support, health, platform tests, compose/CI/deploy/k6/docs (merged `06ecc1c`) |
+| `1dccdca` | Zyad Ramy / load results | Measured load/correctness results and updated quality analysis on `origin/docs/platform-load-test-results` |
+| `ab24131` plus report commits on `docs/final-report` | Zyad Ramy / report assembly | Previous draft at `ab24131`; rewritten report commits are shown by final `git log` |
+
+### 9.2 Commands used and real output summaries
+
+- **Network:** `git fetch --all --prune` → exit 0; this was the only network command. Remote refs refreshed (read-only): `origin/main` `e83ea39`, `origin/docs/platform-load-test-results` `1dccdca` (1 unique commit ahead of main), `origin/docs/student1-phase6` `70f2470`, `origin/youssefshafey57-patch-1` `e42eedc`, plus legacy feature branches. No pull, merge, checkout of other branches, rebase, push or tag was run.
+- **Local backend commands (working tree `docs/final-report`, 18 Dec 2026):**
+  - `npm run lint` → exit 0, no lint errors.
+  - `npm run test:cov` → exit 0; `Test Suites: 21 passed, 21 total`; `Tests: 152 passed, 152 total`; `Time: 9.087 s`; `All files | 75.83 | 71.36 | 71.42 | 76.54` (statements/branches/functions/lines).
+  - `npm run test:integration` (with PostgreSQL container and env above) → exit 0; `Test Suites: 7 passed, 7 total`; `Tests: 46 passed, 46 total`; `Time: 24.463 s`; includes all four concurrent wallet tests and the ledger immutability/TRUNCATE test.
+  - `npm run build` → exit 0; Nest build completed.
+  - `docker compose config --quiet` → exit 0 (local compose validates).
+- **Repository inspection:** `git ls-tree`/`git show` on `origin/main` counted 10 migration files and 21 `CREATE TABLE` statements (local: 7/12); `git grep`/`git show` found the origin/main test names and adapters/callback code cited above; `git tag -l` returned empty. Origin/main numbers (238 unit, 53 Postgres + 3 RabbitMQ integration, 71.13% lines) are from `docs/report-student4.md`, not from a run in this branch.
+- **Rendering:** `pandoc --version` was not recognized in this environment (pandoc absent, not installed). Easiest PDF route: open `docs/final-report/final-report.md` in VS Code with a Markdown PDF extension, or paste/import into Google Docs/Word, check page count is ≤15, export PDF and upload it. TO FILL (team): confirm rendered page count and upload the PDF.
+- **Working tree:** at each commit only `docs/final-report/final-report.md` was staged; `docs/PayLink_Requirements_Humanized.md` and `docs/drafts/team-split.md` remained untracked and were never committed. Final `git status` and `git log --oneline -8` are included in the hand-off response.
+
+
 
