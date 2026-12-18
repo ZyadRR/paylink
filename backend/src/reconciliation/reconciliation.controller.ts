@@ -1,16 +1,61 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
-import type { AuthenticatedUser } from '../auth/authenticated-user.interface';
+import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import {
+  CurrentUser,
+  JwtAuthGuard,
+  Roles,
+  RolesGuard,
+  UserRole,
+  type AuthenticatedUser,
+} from '../auth';
+import { UploadSettlementDto } from './dto/reconciliation.dto';
 import { ReconciliationService } from './reconciliation.service';
+
 @ApiTags('Reconciliation')
-@Controller('reconciliation')
-@UseGuards(JwtAuthGuard)
 @ApiBearerAuth('access-token')
+@ApiUnauthorizedResponse({ description: 'Authentication required.' })
+@ApiForbiddenResponse({ description: 'SUPPORT or ADMIN role required.' })
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.SUPPORT, UserRole.ADMIN)
+@Controller('reconciliation')
 export class ReconciliationController {
- constructor(private readonly service:ReconciliationService){}
- @Post('import') import(@Body() body:{csv:string}){return this.service.importCsv(body.csv);}
- @Get('issues') list(@Query('batchId') batchId?:string){return this.service.list(batchId);}
- @Post('issues/:issueId/resolve') resolve(@Param('issueId') id:string,@CurrentUser() user:AuthenticatedUser,@Body() body:{note?:string}){return this.service.resolve(id,user.userId,body.note);}
+  constructor(private readonly reconciliation: ReconciliationService) {}
+
+  @Post('upload')
+  @ApiOperation({
+    summary: 'Upload a biller settlement file and get the difference report',
+  })
+  @ApiCreatedResponse({ description: 'Run saved; differences returned.' })
+  @ApiBadRequestResponse({ description: 'Settlement file is malformed.' })
+  upload(
+    @Body() input: UploadSettlementDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.reconciliation.reconcile(input, user.userId);
+  }
+
+  @Get('runs')
+  @ApiOperation({ summary: 'List recent reconciliation runs' })
+  @ApiOkResponse({ description: 'Runs returned, newest first.' })
+  listRuns() {
+    return this.reconciliation.listRuns();
+  }
+
+  @Get('runs/:runId')
+  @ApiOperation({ summary: 'Get one run with its difference report' })
+  @ApiOkResponse({ description: 'Run and differences returned.' })
+  @ApiNotFoundResponse({ description: 'Run not found.' })
+  getRun(@Param('runId') runId: string) {
+    return this.reconciliation.getRun(runId);
+  }
 }

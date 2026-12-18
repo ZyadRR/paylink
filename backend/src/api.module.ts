@@ -20,6 +20,10 @@ import { DatabaseModule } from './database/database.module';
 import { PaymentsModule } from './payments/payments.module';
 import { BillersModule } from './billers/billers.module';
 import { ReconciliationModule } from './reconciliation/reconciliation.module';
+import { EventsModule } from './events/events.module';
+import { HealthModule } from './health/health.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { SupportModule } from './support/support.module';
 
 @Module({
   imports: [
@@ -37,6 +41,10 @@ import { ReconciliationModule } from './reconciliation/reconciliation.module';
     PaymentsModule,
     BillersModule,
     ReconciliationModule,
+    EventsModule,
+    NotificationsModule,
+    SupportModule,
+    HealthModule,
   ],
   controllers: [
     AccountsController,

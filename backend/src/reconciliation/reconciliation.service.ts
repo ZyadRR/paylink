@@ -1,28 +1,127 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Payment } from '../payments/entities/payment.entity';
-import { ReconciliationIssue } from './entities/reconciliation-issue.entity';
-import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AuditService } from '../audit/audit.service';
+import type { PaymentEventMessage } from '../events/payment-event.message';
+import { compareSettlement } from './domain/compare-settlement';
+import type {
+  ReconciliationRepository,
+  ReconciliationRunRecord,
+} from './domain/reconciliation.types';
+import { parseSettlementFile } from './domain/settlement-file.parser';
+import { RECONCILIATION_REPOSITORY } from './reconciliation.tokens';
+
+const OUR_STATUS_BY_EVENT: Record<PaymentEventMessage['type'], string> = {
+  PaymentCompleted: 'COMPLETED',
+  PaymentFailed: 'FAILED',
+  PaymentUnknown: 'UNKNOWN',
+};
+
+export interface ReconcileInput {
+  billerCode: string;
+  csv: string;
+  fileName?: string;
+  /** Together these enable the "completed here, missing in the file" check. */
+  from?: string;
+  to?: string;
+}
+
 @Injectable()
 export class ReconciliationService {
- constructor(@InjectRepository(ReconciliationIssue) private readonly issues:Repository<ReconciliationIssue>, @InjectRepository(Payment) private readonly payments:Repository<Payment>) {}
- async importCsv(csv:string) {
-  if(typeof csv!=='string'||!csv.trim()) throw new BadRequestException('CSV text is required');
-  const lines=csv.trim().split(/\r?\n/); const headers=lines.shift()!.split(',').map(x=>x.trim().toLowerCase());
-  const refIndex=headers.indexOf('payment_reference'), providerIndex=headers.indexOf('provider_reference'), amountIndex=headers.indexOf('amount');
-  if(refIndex<0||amountIndex<0) throw new BadRequestException('CSV must contain payment_reference and amount columns');
-  const batchId=randomUUID(); const created:ReconciliationIssue[]=[];
-  for(let i=0;i<lines.length;i++){
-   const cols=lines[i].split(',').map(x=>x.trim()); const ref=cols[refIndex]??''; const reported=Number(cols[amountIndex]);
-   if(!ref||!Number.isFinite(reported)||reported<=0) { created.push(this.issues.create({batchId,rowNumber:i+2,paymentReference:ref||null,providerReference:providerIndex>=0?cols[providerIndex]??null:null,expectedAmount:null,reportedAmount:Number.isFinite(reported)?reported.toFixed(2):null,status:'INVALID',details:'Missing payment reference or invalid amount',resolvedBy:null})); continue; }
-   const payment=await this.payments.findOne({where:{paymentReference:ref}});
-   const expected=payment?.totalAmount??null; const match=!!payment&&Number(expected).toFixed(2)===reported.toFixed(2);
-   created.push(this.issues.create({batchId,rowNumber:i+2,paymentReference:ref,providerReference:providerIndex>=0?cols[providerIndex]??null:null,expectedAmount:expected,reportedAmount:reported.toFixed(2),status:!payment?'UNMATCHED':match?'MATCHED':'AMOUNT_MISMATCH',details:!payment?'Payment not found':match?null:'Reported amount differs from PayLink total',resolvedBy:null}));
+  constructor(
+    @Inject(RECONCILIATION_REPOSITORY)
+    private readonly repository: ReconciliationRepository,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** Event side: keep our own copy of each payment's latest state. */
+  async recordPaymentEvent(event: PaymentEventMessage): Promise<void> {
+    await this.repository.upsertSnapshot({
+      paymentReference: event.payment.paymentReference,
+      billerCode: event.payment.billerCode,
+      amount: event.payment.amount,
+      status: OUR_STATUS_BY_EVENT[event.type],
+      billerTransactionId: event.payment.billerTransactionId,
+      lastEventType: event.type,
+      lastEventAt: new Date(event.occurredAt),
+    });
   }
-  if(created.length) await this.issues.save(created);
-  return {batchId,totalRows:created.length,matched:created.filter(x=>x.status==='MATCHED').length,exceptions:created.filter(x=>x.status!=='MATCHED').length};
- }
- async list(batchId?:string){return this.issues.find({where:batchId?{batchId}:{},order:{createdAt:'DESC',rowNumber:'ASC'}});}
- async resolve(issueId:string, actor:string, note?:string){const issue=await this.issues.findOne({where:{issueId}});if(!issue)throw new NotFoundException('Reconciliation issue not found');if(issue.status==='MATCHED')throw new BadRequestException('Matched row does not need resolution');issue.status='RESOLVED';issue.resolvedBy=actor;issue.details=note?.slice(0,255)??issue.details;return this.issues.save(issue);}
+
+  async reconcile(
+    input: ReconcileInput,
+    actorUserId: string,
+  ): Promise<ReconciliationRunRecord> {
+    const billerCode = input.billerCode?.trim().toUpperCase();
+    if (!billerCode) {
+      throw new BadRequestException('billerCode is required');
+    }
+    if (Boolean(input.from) !== Boolean(input.to)) {
+      throw new BadRequestException('from and to must be given together');
+    }
+
+    const rows = parseSettlementFile(input.csv ?? '');
+    const snapshots = await this.repository.findSnapshots(
+      rows.map((row) => row.paymentReference),
+    );
+
+    let expectedCompleted: typeof snapshots = [];
+    if (input.from && input.to) {
+      const from = new Date(input.from);
+      const to = new Date(input.to);
+      if (
+        Number.isNaN(from.getTime()) ||
+        Number.isNaN(to.getTime()) ||
+        from > to
+      ) {
+        throw new BadRequestException(
+          'from/to must be valid ISO dates, from <= to',
+        );
+      }
+      expectedCompleted = await this.repository.findCompletedSnapshots(
+        billerCode,
+        from,
+        to,
+      );
+    }
+
+    const { matchedRows, differences } = compareSettlement(
+      rows,
+      snapshots,
+      expectedCompleted,
+    );
+    const run = await this.repository.saveRun({
+      billerCode,
+      fileName: input.fileName?.trim() || null,
+      uploadedBy: actorUserId,
+      totalRows: rows.length,
+      matchedRows,
+      differenceCount: differences.length,
+      differences,
+    });
+
+    await this.audit.record({
+      actorUserId,
+      action: 'RECONCILIATION_RUN',
+      entityType: 'reconciliation_run',
+      entityId: run.id,
+      reason: `${billerCode}: ${rows.length} rows, ${differences.length} differences`,
+    });
+    return run;
+  }
+
+  async getRun(id: string): Promise<ReconciliationRunRecord> {
+    if (!/^\d+$/.test(id)) {
+      throw new BadRequestException('run id must be numeric');
+    }
+    const run = await this.repository.findRun(id);
+    if (!run) throw new NotFoundException(`Reconciliation run ${id} not found`);
+    return run;
+  }
+
+  listRuns() {
+    return this.repository.listRuns(50);
+  }
 }

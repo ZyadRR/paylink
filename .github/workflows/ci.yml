@@ -18,6 +18,83 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm run test:cov
+      - name: Unit tests with coverage (fails under 70% lines)
+        run: npm run test:cov -- --coverageReporters=text --coverageReporters=text-summary --coverageReporters=lcov
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo '### Coverage'
+            echo '```'
+            node -e "const l=require('fs').readFileSync('coverage/lcov.info','utf8');let f=0,h=0;for(const x of l.split('\n')){if(x.startsWith('LF:'))f+=+x.slice(3);if(x.startsWith('LH:'))h+=+x.slice(3)}console.log('Lines: '+h+'/'+f+' = '+(100*h/f).toFixed(2)+'%')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: backend/coverage
       - run: npm run build
-      - run: docker build -t paylink-backend .
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: build-test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: paylink
+          POSTGRES_PASSWORD: paylink
+          POSTGRES_DB: paylink
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U paylink" --health-interval 5s --health-retries 10
+      rabbitmq:
+        image: rabbitmq:3-management
+        env:
+          RABBITMQ_DEFAULT_USER: paylink
+          RABBITMQ_DEFAULT_PASS: paylink
+        ports: ["5672:5672"]
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 10s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
+      RABBITMQ_URL: amqp://paylink:paylink@localhost:5672
+      JWT_SECRET: ci-integration-secret
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run test:integration
+
+  images:
+    runs-on: ubuntu-latest
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app and migration images
+        run: APP_TAG=${GITHUB_SHA::7} docker compose build app migrate
+      - name: Validate compose file
+        run: docker compose config --quiet
+
+  # Runs only on main, on a self-hosted runner installed on the deploy machine
+  # (Docker and curl required). See docs/deployment.md for the rollback steps.
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [build-test, integration, images]
+    runs-on: self-hosted
+    concurrency: deploy-main
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy locally, health check, roll back on failure
+        run: ./scripts/deploy.sh
+      - name: Show running services
+        if: always()
+        run: docker compose ps

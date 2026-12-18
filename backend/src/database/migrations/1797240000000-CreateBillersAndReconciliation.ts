@@ -16,7 +16,6 @@ export class CreateBillersAndReconciliation1797240000000 implements MigrationInt
     SELECT biller_id, 'WATER', 'Water' FROM billers WHERE code='AQUACO'`);
   await q.query(`INSERT INTO biller_services(biller_id,code,name)
     SELECT biller_id, 'MOBILE_TOPUP', 'Mobile Top Up' FROM billers WHERE code='TOPUPNET'`);
-  await q.query(`CREATE TABLE reconciliation_issues (issue_id BIGSERIAL PRIMARY KEY, batch_id VARCHAR(64) NOT NULL, row_number INT NOT NULL, payment_reference VARCHAR(64), provider_reference VARCHAR(120), expected_amount NUMERIC(12,2), reported_amount NUMERIC(12,2), status VARCHAR(32) NOT NULL, details VARCHAR(255), resolved_by VARCHAR(64), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), CONSTRAINT uq_reconciliation_batch_row UNIQUE(batch_id,row_number))`);
  }
- async down(q:QueryRunner):Promise<void>{await q.query('DROP TABLE reconciliation_issues');await q.query('DROP TABLE topupnet_callback_events');await q.query('DROP TABLE biller_required_fields');await q.query('DROP TABLE biller_services');await q.query('DROP TABLE billers');}
+ async down(q:QueryRunner):Promise<void>{await q.query('DROP TABLE topupnet_callback_events');await q.query('DROP TABLE biller_required_fields');await q.query('DROP TABLE biller_services');await q.query('DROP TABLE billers');}
 }
