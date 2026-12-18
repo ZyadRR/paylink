@@ -1,6 +1,6 @@
 # PayLink Final Report (DRAFT)
 
-> **Draft for team review.** Facts come from this checkout (`docs/final-report`, Student 1's Phase 5 work at `70f2470`) and, read-only after `git fetch --all --prune`, from `origin/main` (`e83ea39`) and `origin/docs/platform-load-test-results` (`1dccdca`). Teammates' code is on `origin/main` and was read with `git show`/`git diff`, not checked out. Missing input is marked `TO FILL (Student N)` or `TO CONFIRM`. Nothing is claimed unless code, tests, commits or teammate documents were read.
+> **Draft for team review.** Facts come from this checkout (`docs/final-report`, Student 1's Phase 5 work at `70f2470`) and, read-only after `git fetch --all --prune`, from `origin/main` (`e83ea39`) and `origin/docs/platform-load-test-results` (`1dccdca`). Teammates' code was read with `git show`/`git diff`, not checked out. Missing input is marked `TO FILL (Student N)` or `TO CONFIRM`; nothing is claimed unless code, tests, commits or docs were read.
 
 ## 1. Project and team
 
@@ -31,7 +31,7 @@ Added `backend/src/billers/`: biller/service entities, required fields, controll
 
 ### 1.4 Student 4
 
-Added `backend/src/events/`, `notifications/`, `reconciliation/`, `support/`, `health/`, migration `1797244800000`, expanded `.github/workflows/ci.yml`, `docker-compose.yml`, `scripts/deploy.sh`, `perf/payments.k6.js`, and docs (`ADR-architecture-style.md`, `analysis-quality-attributes.md`, `deployment.md`, `report-student4.md`, `patterns/observer-notifications.md`, `drafts/prompt-log-student4-draft.md`). Load-test results are on `origin/docs/platform-load-test-results` (`1dccdca`).
+Added `backend/src/events/`, `notifications/`, `reconciliation/`, `support/`, `health/`, migration `1797244800000`, CI, compose, `scripts/deploy.sh`, `perf/payments.k6.js` and docs (`ADR-architecture-style.md`, `analysis-quality-attributes.md`, `deployment.md`, `report-student4.md`, `observer-notifications.md`, `prompt-log-student4-draft.md`). Load results are on `origin/docs/platform-load-test-results` (`1dccdca`).
 
 ## 2. Architecture overview
 
@@ -77,7 +77,7 @@ Solid arrows are NestJS imports from `*.module.ts` on `origin/main`; dotted arro
 
 Payment flow on `origin/main`: fee/limit/fraud pre-checks → `WalletService.hold` → biller adapter `pay` → success: `WalletService.charge` + `CommissionService.creditForPayment`; rejection: `WalletService.release`; timeout: `UNKNOWN` with funds still held (`backend/src/payments/payment.service.ts`). Payment events are published after the state change for Notifications and Reconciliation.
 
-**Communication style.** In-process NestJS DI through exported services is the default (`PaymentsModule` imports `WalletModule`, `FeeModule`, `LimitModule`, `CommissionModule`, `AuthModule`, `BillersModule`; `CommissionModule` and `TopUpModule` import `WalletModule`; `WalletModule` imports `AuditModule`; `RefundRequestsModule` imports `AuditModule` and `AuthModule`). Protocol details sit behind `BillerAdapter`; asynchronous side effects go over the broker. Repositories sit behind domain interfaces (`backend/src/wallet/domain/*.repository.ts`, `notifications/repositories/typeorm-notification.repository.ts`).
+**Communication style.** In-process NestJS DI through exported services is the default (`PaymentsModule` imports `WalletModule`, `FeeModule`, `LimitModule`, `CommissionModule`, `AuthModule`, `BillersModule`; `CommissionModule` and `TopUpModule` import `WalletModule`; `WalletModule` imports `AuditModule`; `RefundRequestsModule` imports `AuditModule`, `AuthModule`). Protocols sit behind `BillerAdapter`; asynchronous side effects use the broker; repositories sit behind domain interfaces.
 
 **Data ownership.** `docs/adr/ADR-data-ownership.md` chose Option 2: one database, one owning module per table, other modules call the owner's service. The rule is enforced by review only. The documented exception is `AdminConfigModule`/`AdminConfigService`, which reads/writes `fee_rules`, `fee_rule_tiers`, `promotions` and `limit_rules` through its own repository and writes the audit row via `AuditService.record(..., manager)` in the same transaction. `payments` is owned by Payments; biller/callback tables by Biller Integration; notification/reconciliation tables by Platform. The ADR left `commissions.payment_id`, `ledger_entries.payment_id`, `holds.payment_id` and `refund_requests.payment_id` as plain `BIGINT` without FKs because `payments` did not exist; on `origin/main`, where `payments` exists, only `topupnet_callback_events.payment_id` has `REFERENCES payments(payment_id)` (checked across all migrations). Deviations found on `origin/main`: `PaymentsModule` injects the `users` repository and writes `blockedUntil`/`blockReason` on velocity abuse; `SupportModule` injects `users` and is commented "the one writer of block state on users"; `TypeOrmRecipientResolver` reads `users` read-only for contact details. These are reported as gaps, not approved exceptions.
 
@@ -100,19 +100,19 @@ Money is `NUMERIC(12,2)`; balances are summed from signed `ledger_entries` (`AVA
 
 ### 2.1 Student 1 architecture
 
-Wallet (money owner) runs `hold`, `release`, `charge`, `credit` and `postEntry` each in one `DataSource.transaction`, locking the wallet row first (`SELECT ... FOR UPDATE`) and appending ledger rows. Top-up and commission use recovery idempotency: a `PENDING` row plus unique/partial-unique indexes; a retry converges without a second credit. `FeeService` reads PostgreSQL rules and delegates to strategies. `AdminConfigModule` writes config + audit in one transaction. `RefundRequestsModule` records/decides requests only and moves no money.
+Wallet runs `hold`, `release`, `charge`, `credit` and `postEntry` each in one transaction, locks the wallet row first (`SELECT ... FOR UPDATE`) and appends ledger rows. Top-up and commission use recovery idempotency (a `PENDING` row + unique/partial-unique indexes). `FeeService` loads PostgreSQL rules and delegates to strategies. `AdminConfigModule` writes config + audit in one transaction. `RefundRequestsModule` only records/decides requests and moves no money.
 
 ### 2.2 Student 2 architecture
 
-`PaymentsModule` owns `payments` and orchestrates Student 1's `FeeService`, `LimitService`, `WalletService`, `CommissionService`, its own ports (`BillerAdapterRegistry` implemented by Student 3, `PaymentEventPublisher` implemented by Student 4) and `FraudService`. `payment-state.ts` holds the closed transition map. Their document lists remaining work: `UNKNOWN` retry worker, transactional outbox, DB-backed duplicate test, concurrency-safe daily-limit check.
+`PaymentsModule` owns `payments` and orchestrates Student 1's fee/limit/wallet/commission services, its own ports (`BillerAdapterRegistry` from Student 3, `PaymentEventPublisher` from Student 4) and `FraudService`. `payment-state.ts` holds the closed transition map. Their doc lists remaining work: `UNKNOWN` retry worker, outbox, DB duplicate test, concurrency-safe daily-limit check.
 
 ### 2.3 Student 3 architecture
 
-`BillersModule` exposes catalog endpoints and the adapter registry used by Payments. `adapters/` has `electroco.adapter.ts` (REST, HMAC-SHA256, piasters), `aquaco.adapter.ts` (SOAP/XML, escaping, timeout/faults) and `topupnet.adapter.ts` (`ACCEPTED`, status polling), selected by `biller-adapter.registry.ts`. `topupnet-callback.controller.ts`/`.service.ts` stores each provider `event_id` once and applies the wallet outcome. Note: Student 3's doc lists `/reconciliation/import`, `/reconciliation/issues` and resolve endpoints, but `origin/main`'s reconciliation controller exposes `POST /reconciliation/upload`, `GET /reconciliation/runs`, `GET /reconciliation/runs/:runId`; merge `cb33625` kept Platform's reconciliation, and `/import`/`issues` were not found in `origin/main`. NetCo (optional) is absent.
+`BillersModule` exposes the catalog and adapter registry. `adapters/` has `electroco.adapter.ts` (REST, HMAC-SHA256, piasters), `aquaco.adapter.ts` (SOAP/XML, escaping, timeout/faults) and `topupnet.adapter.ts` (`ACCEPTED`, polling), selected by `biller-adapter.registry.ts`. `topupnet-callback` stores each `event_id` once and applies the wallet outcome. Student 3's doc lists `/reconciliation/import`, `/issues` and resolve endpoints, but `origin/main`'s controller exposes `POST /reconciliation/upload`, `GET /reconciliation/runs`, `GET /reconciliation/runs/:runId`; merge `cb33625` kept Platform's reconciliation and `/import`/`issues` were not found. NetCo (optional) is absent.
 
 ### 2.4 Student 4 architecture
 
-Platform is the event-driven edge: Payments publishes `PaymentCompleted`/`Failed`/`Unknown`; `events/` delivers via RabbitMQ (or in-memory) with durable queues and DLQ; `notifications/` observes events with SMS/email/push channels, unique `(payment, event, channel)`, retry up to 3 times then `UNDELIVERED`; `reconciliation/` snapshots payments from events and compares a settlement CSV, flagging differences and auditing each run; `support/` searches payments and blocks/unblocks accounts with audit; `health/` checks database (required) and broker (optional, `degraded`). Known limits in their report: publishing is best-effort with no outbox; compose/deploy were syntax-checked but not run with Docker in their environment.
+Payments publishes `PaymentCompleted`/`Failed`/`Unknown`; `events/` sends them over RabbitMQ (or in-memory) with durable queues and DLQ; `notifications/` observes events with SMS/email/push, unique `(payment, event, channel)`, retry up to 3 times then `UNDELIVERED`; `reconciliation/` snapshots payments from events, compares a settlement CSV, flags differences and audits each run; `support/` searches payments and blocks/unblocks accounts with audit; `health/` checks database and broker (`degraded` if broker absent). Their report's limits: no outbox (publishing is best-effort); compose/deploy were syntax-checked but not run with Docker there.
 
 ## 3. Pattern catalogue
 
@@ -134,19 +134,19 @@ Platform is the event-driven edge: Payments publishes `PaymentCompleted`/`Failed
 
 ### 3.1 Student 1 patterns
 
-Main patterns: Strategy + Factory, Repository/transaction runner, row-locked append-only ledger, role guards (`docs/report-student1.md`). **Strategy summary (half page):** PayLink has four service types and four fee shapes: fixed, percentage with minimum, tiered, and a promotion replacing the normal fee. Rules live in `fee_rules`, `fee_rule_tiers` and `promotions` so edits apply without redeploy (FR-16, FR-24). The first green version (`764b411`) put all branches in one `if/else` in `FeeService.calculate` (`docs/patterns/strategy-fees.md`). Commit `c915940` moved each shape into its own class implementing `FeeStrategy.calculate(amount: Decimal): string`, with `createFeeStrategy` choosing by `rule.strategy`; tests were unchanged across the refactor. `FeeService` validates input, checks an active promotion, loads the rule (and tiers only for tiered), gets the strategy from the factory and calls it. The pattern note's critique is honest: the factory is still a `switch`, so this is clear Strategy use, not a pluggable rule engine; a new rule kind edits one factory file. All money uses `decimal.js` and half-up rounding (`rounding.ts`), never JS floats.
+Main patterns: Strategy + Factory, Repository/transaction runner, row-locked append-only ledger, role guards (`docs/report-student1.md`). **Strategy summary (half page):** PayLink has four service types and four fee shapes: fixed, percentage with minimum, tiered, and a promotion replacing the normal fee. Rules live in `fee_rules`, `fee_rule_tiers` and `promotions` so edits apply without redeploy (FR-16, FR-24). The first green version (`764b411`) put all branches in one `if/else` in `FeeService.calculate` (`docs/patterns/strategy-fees.md`). Commit `c915940` moved each shape into a class implementing `FeeStrategy.calculate(amount: Decimal): string`, selected by `createFeeStrategy` from `rule.strategy`; tests were unchanged. `FeeService` validates input, checks an active promotion, loads the rule (tiers only for tiered), gets the strategy and calls it. The note's critique: the factory is still a `switch`, so this is clear Strategy use, not a pluggable rule engine; a new rule kind edits one factory file. Money uses `decimal.js` and half-up rounding (`rounding.ts`), never JS floats.
 
 ### 3.2 Student 2 patterns
 
-State + Chain of Responsibility (`docs/student2-payment-engine.md`). The State module is a closed map: `INITIATED → FUNDS_HELD | REJECTED`, `FUNDS_HELD → SENT_TO_BILLER`, `SENT_TO_BILLER → COMPLETED | FAILED | UNKNOWN`, `UNKNOWN → COMPLETED | FAILED`, `FAILED → REFUNDED`; final states have no exits, and `COMPLETED → REFUNDED` is rejected because the lifecycle table does not allow it. `FraudService.assertAllowed` chains `AccountStatusRule` → `AmountLimitRule` → `VelocityRule`, with `dailyLimit` passed from Student 1's `LimitService`. Constructor injection of the `BillerAdapterRegistry` and `PaymentEventPublisher` ports is Dependency Inversion.
+State + Chain of Responsibility (`docs/student2-payment-engine.md`). States: `INITIATED → FUNDS_HELD | REJECTED`, `FUNDS_HELD → SENT_TO_BILLER`, `SENT_TO_BILLER → COMPLETED | FAILED | UNKNOWN`, `UNKNOWN → COMPLETED | FAILED`, `FAILED → REFUNDED`; final states have no exits and `COMPLETED → REFUNDED` is rejected. `FraudService.assertAllowed` chains `AccountStatusRule` → `AmountLimitRule` → `VelocityRule`, with `dailyLimit` passed from Student 1's `LimitService`. Constructor injection of the biller registry and event-publisher ports is Dependency Inversion.
 
 ### 3.3 Student 3 patterns
 
-Adapter + Registry/Factory (`docs/patterns/student3-adapter-factory.md`). `BillerAdapter` is the protocol-neutral port; the three adapters translate REST/JSON or SOAP/XML and normalise responses. `BillerAdapterRegistry` is the only place mapping biller code to adapter, and `PaymentsModule` imports `BillersModule` to get it. The callback path stores `event_id` under a unique constraint before applying the wallet outcome. No adapter tests were found, so evidence is code and the note only.
+Adapter + Registry/Factory (`docs/patterns/student3-adapter-factory.md`). `BillerAdapter` is the protocol-neutral port; three adapters translate REST/JSON or SOAP/XML and normalise responses. `BillerAdapterRegistry` maps biller code to adapter; `PaymentsModule` imports `BillersModule` to get it. The callback path stores `event_id` under a unique constraint before applying the wallet outcome. No adapter tests were found, so evidence is code and the note only.
 
 ### 3.4 Student 4 patterns
 
-Observer, Publish/Subscribe and Repository (`docs/patterns/observer-notifications.md`, `docs/report-student4.md`). RabbitMQ has durable queues, confirms, DLQ and reconnect; in-memory is the fallback without `RABBITMQ_URL`. `NotificationsService` fans events out to three channel observers, stores one row per `(payment, event, channel)` so redelivery is idempotent, retries three times then marks `UNDELIVERED`, and runs channels in parallel. A new channel is one observer plus one line in `NotificationsModule`. Weak spot noted in `docs/analysis-quality-attributes.md`: the event contract is shared by publisher and consumers.
+Observer, Publish/Subscribe and Repository (`docs/patterns/observer-notifications.md`, `docs/report-student4.md`). RabbitMQ has durable queues, confirms, DLQ and reconnect; in-memory is the fallback. `NotificationsService` fans events to three channel observers, stores one row per `(payment, event, channel)` so redelivery is idempotent, retries three times then marks `UNDELIVERED`, and runs channels in parallel. A new channel is one observer plus one line in `NotificationsModule`. Weak spot (`docs/analysis-quality-attributes.md`): the event contract is shared by publisher and consumers.
 
 ## 4. Tests, coverage and traceability
 
@@ -180,18 +180,14 @@ These numbers are only for this branch. Payment, fraud, biller, event, notificat
 
 | Area | Red / test commit | Green / fix commit | What history shows |
 |---|---|---|---|
-| Phase 1 ledger | `b0d769f` failing wallet ledger tests | `35cef95`, `f55321b` | Red failed with `Cannot find module`, not failed assertions; not assertion-level TDD |
-| Phase 1 money input | `6dbe88d` | `d60a24c` accept only string or Decimal | Red caught that `postEntry(10)` was accepted as JS number |
-| Phase 2 holds | `922de73` failing tests/stubs | `9be1843` harden concurrency | First concurrency test was false-positive; `9be1843` added lock-wait, ten-way hold and concurrent release tests |
+| Phase 1 ledger and money | `b0d769f` (ledger); `6dbe88d` (money) | `35cef95`, `f55321b`; `d60a24c` | Ledger red failed with `Cannot find module` (not assertions); money red caught `postEntry(10)` accepted as JS number |
+| Phase 2 holds | `922de73` failing tests/stubs | `9be1843` harden concurrency | First test was false-positive; added lock-wait, ten-way hold and concurrent release tests |
 | Phase 3 top-up | `6a4eebe` | `663669a` harden top-ups, JWT lifetime | Red/green pair; unique indexes + recovery logic |
-| Phase 4 fees/commission | `a204b3a` failing tests with compiling stubs | `764b411` implement, `c915940` Strategy, `d1260fd` register migration | Committed order test-first; draft records earlier implementation-first attempt `dc3f818` stashed 07:22 before `a204b3a` at 11:59 |
-| Phase 4 commission retry | `16c8508` | `157d347` retry with stored values | Regression fixed |
-| Phase 5 admin/audit | `b50750d` red 12 unit / 6 integration | `49cf1ae` implement | Red on assertions against fresh DB |
-| Phase 5 wallet audit | `2bd40bd` red 2 unit / 1 integration | `93948c2` | Red/green pair |
-| Phase 5 refunds, audit attribution | `3b566f5` red 4 unit / 3 integration; `51b1003` | `c3eb235`; `7acc7c2` | Red/green pairs |
+| Phase 4 fees/commission | `a204b3a` compiling stubs, failing tests | `764b411` implement; `c915940` Strategy; `d1260fd` register migration | Committed test-first; draft records implementation-first attempt `dc3f818` stashed 07:22 before `a204b3a` at 11:59; commission retry `16c8508` → `157d347` |
+| Phase 5 admin/audit | `b50750d` 12 unit / 6 integration failures | `49cf1ae` implement | Red on assertions against fresh DB |
+| Phase 5 wallet audit and refunds | `2bd40bd` 2 unit / 1 integration; `3b566f5` 4 unit / 3 integration; `51b1003` | `93948c2`; `c3eb235`; `7acc7c2` | Red/green pairs |
 | Student 4 notifications | `12efe0c` failing hard-case #5 tests | `a9fe704` implement retry | Test commit before implementation |
-| Student 2 payments | `c02ca24` tests | after `8472631` implementation, `241e5a0` fixes | Tests after implementation; Student 2 says not red-green evidence |
-| Student 3 billers | none found | `52e556f` | No failing-test commit or `billers` spec |
+| Student 2 and 3 | Student 2 `c02ca24` tests after `8472631` implementation and `241e5a0` fixes; Student 3 no test commit | — | Student 2 says not red-green evidence; no `billers` spec found |
 
 **Table 5 — Eight hard cases**
 
@@ -224,7 +220,7 @@ The course brief with the numbered hard cases is not in this repository; labels 
 | 10 Idempotent payment | Implemented, DB test missing | key lookup + unique `(customer_id, idempotency_key)` + unit race tests; DB duplicate test open in checklist |
 | 11 Lifecycle | Implemented | closed map + 3 state tests; illegal transitions rejected incl. `COMPLETED → REFUNDED` |
 | 12 Hold/release | Implemented | wallet tests pass here; PaymentService calls hold/charge/release |
-| 13 Timeout/Unknown | Partial | 10 s timeout to `UNKNOWN`, held funds, unit test; 1/5/15-min re-query worker not found (checklist open) |
+| 13 Timeout/Unknown | Partial | 10 s timeout to `UNKNOWN`, held funds, unit test; 1/5/15-min worker not found (checklist open) |
 | 14 Async callbacks | Implemented (untested) | `/callbacks/topupnet`, unique `event_id`; no tests; Student 3 notes multi-step transaction gap |
 | 15 Required billers | Implemented (untested) | ElectroCo/AquaCo/TopUpNet adapters + mocks 4001–4003; NetCo optional absent; no adapter tests |
 | 16 Fees | Implemented | Strategy classes + seeded DB rules; unit/integration pass here |
@@ -232,29 +228,61 @@ The course brief with the numbered hard cases is not in this repository; labels 
 | 18 Single/daily limits | Partial | `LimitService` + payment per-payment check + `AmountLimitRule`; daily-limit race open in checklist |
 | 19 Velocity | Implemented (unit) | 429 at 5+/60 s; 10-min `blockedUntil`; unit test exists; no concurrency test; blocked status not checked by auth guard (FR-21) |
 | 20 Support lookup | Implemented | `SupportController` search/history; `platform.integration-spec.ts` reported passing; not re-run here |
-| 21 Block/unblock | Implemented with caveat | `SupportService` updates status + audit; integration test reported passing; login/JWT guard do not check `accountStatus`, only payment fraud does |
+| 21 Block/unblock | Implemented with caveat | `SupportService` updates status + audit; integration test reported passing; login/JWT guard do not check `accountStatus` |
 | 22 Notifications | Implemented (simulated) | Observer SMS/email/push; tests reported; providers simulated (`TO CONFIRM` accepted) |
 | 23 Retry notifications | Implemented | 3 attempts then `UNDELIVERED`; hard case #5 tests reported; not re-run |
 | 24 Edit fees/limits | Implemented | `AdminConfigController`/`AdminConfigService` ADMIN updates; unit + integration pass here |
 | 25 Audit money/admin | Partial | audit log + trigger, admin tx audit, payment/top-up/commission context; wallet audit context optional; no test proves 100% of movements audited; `TRUNCATE` not blocked; SupportService saves user then audits in separate call |
 | 26 Daily reconciliation | Partial | Platform `/reconciliation/upload`, runs/differences, hard case #7 tests reported; no daily scheduler; Student 3 `/import` and `/issues` not on `origin/main` |
-| 27 Refund request | Partial — open decision | `RefundRequestsController` create/list/approve/reject + audit; tests pass here; approval moves no money and does not change payment; no FK/check that payment exists, belongs to caller, or is `COMPLETED`; `Completed → Refunded` OPEN |
+| 27 Refund request | Partial — open decision | `RefundRequestsController` create/list/approve/reject + audit; tests pass here; approval moves no money or changes payment; no FK/check payment exists/owned/`COMPLETED`; `Completed → Refunded` OPEN |
 | 28 Daily operational totals | Not found | Only `UC_DailyTotals` in `docs/design/use_case.puml`; no endpoint, service, table or test |
 
-**NFRs.** NFR-1: concurrency/ledger integration tests pass here; load branch (`docs/analysis-quality-attributes.md`) reports zero duplicate keys, double charges or negative balances across 5,181 completed payments. NFR-2 **not met on tested 1 vCPU/4 GB machine**: 100/s target reached about 46/s (2,790 of 6,000 started, p95 ~14 s); 40/s held for 60 s but p95 3.9 s vs 2 s goal; doc asks for re-run on team machine. NFR-3 (one biller offline) and NFR-4 (add biller without touching other modules) have no test/demo found. NFR-5 not demonstrated (FR-25). NFR-6: 70% line gate passes on this branch (76.54%) and is reported at 71.13% on `origin/main`; coverage is whole-code, not domain-only.
+**NFRs.** NFR-1: concurrency/ledger tests pass here; load branch reports zero duplicate keys, double charges or negative balances across 5,181 completed payments. NFR-2 **not met on tested 1 vCPU/4 GB machine**: about 46/s at 100/s target (2,790 of 6,000 started, p95 ~14 s); 40/s held 60 s but p95 3.9 s vs 2 s goal; re-run requested. NFR-3 and NFR-4 have no test/demo found. NFR-5 not demonstrated. NFR-6: 70% line gate passes on this branch (76.54%) and is reported 71.13% on `origin/main`; coverage is whole-code, not domain-only.
 
 ### 4.1 Student 1 tests
 
-All command results and Table 3 are reproduced from Student 1's branch. The 7 integration suites cover wallet/concurrency, top-up, fees/commission, admin config/audit, wallet audit, refunds and fresh migrations. Mutation proofs are recorded in `docs/report-student1.md`/`docs/progress/student1.md` as manual checks (removing 403 guard, audit record, immutability trigger, ownership checks made tests fail, then files were restored). Gap: `origin/main` payment code is not in this suite.
+All command results and Table 3 are Student 1's branch. The 7 integration suites cover wallet/concurrency, top-up, fees/commission, admin config/audit, wallet audit, refunds and fresh migrations. Mutation proofs in `docs/report-student1.md`/`docs/progress/student1.md` are manual checks (removing guard, audit record, trigger or ownership checks failed tests; restored). Gap: `origin/main` payment code is not in this suite.
 
 ### 4.2 Student 2 tests
 
-On `origin/main`: `payment-state.spec.ts` (3 tests), `fraud.service.spec.ts` (3 tests), `payment.service.spec.ts` (26 `it` cases: inquiry, limits, fraud, duplicates, completion, rejection, async, timeout, late confirmation, commission, ownership). Tests came in `c02ca24` after implementation. `docs/student2-review-checklist.md` lists open gaps: DB duplicate-key test, 12 s ElectroCo delay test, AquaCo refusal test, `UNKNOWN` worker, concurrency-safe daily limit, agent/ownership policy, fee-income posting, callback/reconciliation integration, CI coverage capture. Not run for this report.
+On `origin/main`: `payment-state.spec.ts` (3 tests), `fraud.service.spec.ts` (3 tests), `payment.service.spec.ts` (26 `it` cases). Tests came after implementation. `docs/student2-review-checklist.md` lists open gaps: DB duplicate-key test, 12 s ElectroCo delay test, AquaCo refusal test, `UNKNOWN` worker, concurrency-safe daily limit, agent/ownership policy, fee-income posting, callback/reconciliation integration, CI coverage capture. Not run here.
 
 ### 4.3 Student 3 tests
 
-`backend/src/billers` has 14 files and no `*.spec.ts`; `origin/main` has 8 PostgreSQL + 1 RabbitMQ integration specs, none biller-specific. `STUDENT3-TEST-AND-SUBMIT.md` is a manual checklist and `docs/student3-billers-reconciliation.md` states the archive "has not been verified by executing the build/test suite in this environment". Commit `52e556f` has no separate failing-test commit. `TO FILL (Student 3): test results/coverage for billers`.
+`backend/src/billers` has 14 files and no `*.spec.ts`; `origin/main` has 8 PostgreSQL + 1 RabbitMQ integration specs, none biller-specific. `STUDENT3-TEST-AND-SUBMIT.md` is a manual checklist and `docs/student3-billers-reconciliation.md` says the archive "has not been verified by executing the build/test suite in this environment". Commit `52e556f` has no separate failing-test commit. `TO FILL (Student 3): biller test results/coverage`.
 
 ### 4.4 Student 4 tests
 
-`docs/report-student4.md` reports 238 unit, 53 PostgreSQL integration + 3 RabbitMQ tests, 71.13% lines (gate 70%), migrations apply on clean PostgreSQL 16, app `/health` = `ok`. Specs found on `origin/main` cover events, notifications, reconciliation, support, health, broker and platform/RabbitMQ integration. Hard cases #5 and #7 have unit + integration tests; `12efe0c` → `a9fe704`. Not re-run here; load results are on `origin/docs/platform-load-test-results` (`1dccdca`) and missed the 100/s target on 1 vCPU.
+`docs/report-student4.md` reports 238 unit, 53 PostgreSQL integration + 3 RabbitMQ tests, 71.13% lines (gate 70%), migrations apply on clean PostgreSQL 16, `/health` = `ok`. Specs on `origin/main` cover events, notifications, reconciliation, support, health, broker and platform/RabbitMQ integration. Hard cases #5/#7 have unit + integration tests (`12efe0c` → `a9fe704`). Not re-run here; load results missed 100/s on 1 vCPU (`1dccdca`).
+
+## 5. Pipeline, gaps and deployment
+
+**Whole system.** This branch's CI has one `build-test` job (checkout, Node 24, `npm ci`, lint, `test:cov`, build, `docker build`), and compose runs app + PostgreSQL 16. Gaps: no PostgreSQL/RabbitMQ services, so the 46 integration tests, fresh migrations and e2e spec never run; no migrate image, deploy or rollback; compose lacks `JWT_SECRET`, RabbitMQ, migrate job and mock billers.
+
+`origin/main` CI adds a coverage summary/artifact, an `integration` job with `postgres:16` and `rabbitmq:3-management` services and `DATABASE_URL`/`RABBITMQ_URL`/`JWT_SECRET` running `npm run test:integration`, an `images` job building `app` and `migrate` and validating compose, and a main-only `deploy` job on a self-hosted runner running `scripts/deploy.sh` (`docs/deployment.md`: `/health` check every 2 s up to 60 s, `.deploy/current`/`previous`, auto rollback, manual `rollback`, forward-only migrations). Gaps: server runner is external/unverified; Student 4 says compose/deploy were syntax-checked but not run with Docker there; no outbox; load target missed.
+
+| Deployment aspect | This branch | `origin/main` |
+|---|---|---|
+| Services | app + PostgreSQL | app + PostgreSQL + RabbitMQ + migrate + mock billers |
+| CI integration tests | not run | Postgres + RabbitMQ service job |
+| Images | `docker build` app only | app + migrate images, compose config check |
+| Deploy/rollback | none | main-only self-hosted deploy with health check/rollback |
+| Performance evidence | none | k6 60 s runs on load branch; NFR-2 missed on 1 vCPU (about 46/s at 100/s target; 40/s held, p95 3.9 s vs 2 s goal) |
+
+**5.1 Student 1.** No CI/compose changes; verification is local (section 4; commands in 8.2). **5.2 Student 2.** No pipeline changes found; `docs/student2-review-checklist.md` lists CI coverage capture as open. **5.3 Student 3.** No pipeline changes found; `STUDENT3-TEST-AND-SUBMIT.md` is a local manual checklist and the suite is unverified by them. **5.4 Student 4.** Author of the CI, compose, deploy script, deployment doc, k6 script and load results above; limits and runner caveat are theirs.
+
+## 6. AI lessons, numbers and incidents
+
+**Whole system.** `docs/prompt-log.md` has 10 numbered entries (1–6 design, 7–10 DevOps), author names are not recorded in the file, 3 entries list "Issues found". On `origin/main` the same 10 plus a "Student 2 — Phase 2 additions" table of 3 rows. The Student 1 draft (10 entries) and Student 4 draft (6 entries) are still only in `docs/drafts/`, not merged into `docs/prompt-log.md`.
+
+| Log | Entries | What the numbers show |
+|---|---|---|
+| Team `docs/prompt-log.md` | 10 | entries 7–10 DevOps; 3 entries report issues found; author names absent |
+| Student 1 draft | 10 | 9/10 record a defect or risk: correctness 3 (2, 4, 6), tests 3 (3, 9, 10), process 3 (1, 5, 8); entry 7 is accepted green workflow |
+| Student 2 additions (`origin/main`) | 3 rows | 2 early suggestions rejected and fixed (`COMPLETED → REFUNDED`; hard-coded limits), 1 accepted pending Student 3 integration; explicitly not red-green evidence |
+| Student 4 draft (`Claude`) | 6 | 5/6 record an AI issue: 1 unnecessary-deps fix, 2 compile/startup defects, 1 coverage rise 64.9% → 71.13%, 1 accidental `git stash` restored |
+| Student 3 prompt entries | 0 found | `TO FILL (Student 3): prompt log entries and numbers` |
+
+Real incidents with evidence (students 1–4): compile-only "red" tests `b0d769f` failed with `Cannot find module` (0 tests ran); money accepted JS number (`postEntry(10)` → `"10.00"`, `6dbe88d` → `d60a24c`); false-positive concurrency test passed without the lock (`922de73` → `9be1843`); top-up double-credit fixed by two unique indexes (`6a4eebe` → `663669a`); implementation-first attempt stashed `dc3f818` at 07:22 before test commit `a204b3a` at 11:59, missing migration fixed `d1260fd`; commission retry used new arguments (`16c8508` → `157d347`); wrong baseline 78 vs real 82 tests, 88 collected with 6 placeholder tests (4 failed), corrected `b374c0d`/`fbee945`; a `CUSTOMER` role mutation on refund approve/reject was left in the tree while a report said clean (no hash; found by `git status`/`git diff`; guard test got 200 instead of 403; restored); Student 4: missing `TooManyRequestsException` and `import type` broke compile, unresolved `JwtService` blocked startup until `AuthModule` import, coverage gate 64.9% vs 70%, accidental `git stash` restored, formatter touched Student 1's migration and was reverted.
+
+**6.1 Student 1 lesson:** check that red tests actually ran, distrust concurrency tests without lock proof, and treat mutation claims carefully (one was left in the tree). Prompt-log draft still needs merging. **6.2 Student 2 lesson:** reject suggestions that contradict the lifecycle or hard-code limits; their log rows document 2 corrections but no red-green commits. **6.3 Student 3:** nothing to summarise; draft entries missing. **6.4 Student 4 lesson:** mocked unit tests missed DI/startup errors until integration ran; raise coverage with real tests, not exclusions; restore accidental stash immediately; tool `Claude`.
