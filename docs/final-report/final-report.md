@@ -82,3 +82,165 @@ The analysis page exists at `docs/analysis-quality-attributes.md`; the measured 
 ### 2.5 Student names in architecture evidence
 
 The architecture is joint work: Youssef Mohamed owns the ledger/wallet ownership and data-ownership ADR; Mohamed Bahaa owns the payment module communication ADR and engine boundary; Youssef Shafey owns biller adapter boundaries and mock contracts; Zyad Ramy owns the architecture-style ADR, event bus, consumers and analysis page. TO FILL (team): confirm the final ADR status for `ADR-002-payment-module-communication.md` (still "Proposed for team review" on `origin/main`).
+
+## 3. Pattern catalogue
+
+| Pattern | Problem it solves | Folder / files | Owner | Evidence and gaps |
+|---|---|---|---|---|
+| Strategy | Four fee types plus promotions; rules editable in DB, exact money | `backend/src/fee/strategies/`, `fee/domain/fee-strategy.interface.ts`, `fee/fee.service.ts` (local) | Youssef Mohamed | `docs/patterns/strategy-fees.md`; if/else at `764b411`, Strategy refactor at `c915940`; tests unchanged and 92%+ fee folder lines |
+| Adapter | Each biller has a different protocol (REST/JSON, SOAP/XML, async accepted + callback) | `backend/src/billers/adapters/` (`electroco.adapter.ts`, `aquaco.adapter.ts`, `topupnet.adapter.ts`) (origin/main) | Youssef Shafey | Code uses ElectroCo `/v2` REST with HMAC/piasters, AquaCo SOAP/XML with timeout/fault handling, TopUpNet accepted + polling/callback; no `*.spec.ts` found under `billers`/`mocks` → TO FILL (Youssef Shafey): tests and coverage |
+| Factory / Registry | Select the correct adapter from a provider code without PaymentService knowing concrete classes | `backend/src/billers/adapters/biller-adapter.registry.ts`, `BILLER_ADAPTER_REGISTRY` port (origin/main) | Youssef Shafey | Registry maps `ELECTROCO`, `AQUACO`, `TOPUPNET`; `PaymentService` imports only the port. No registry-specific test found → TO FILL (Youssef Shafey): registry unit test |
+| State | Prevent illegal payment transitions, especially refunding `UNKNOWN`/`COMPLETED` | `backend/src/payments/state/payment-state.ts` (origin/main) | Mohamed Bahaa | `docs/patterns/student2-state-pattern.md`; `payment-state.spec.ts` tests the successful path, forbidden refunds and only `FAILED -> REFUNDED` |
+| Chain of Responsibility | Ordered account, amount/daily-limit and velocity checks before money moves | `backend/src/fraud/fraud-rule.interface.ts`, `backend/src/fraud/rules/` (`account-status.rule.ts`, `amount-limit.rule.ts`, `velocity.rule.ts`) (origin/main) | Mohamed Bahaa | `docs/patterns/student2-chain-of-responsibility.md`; `fraud.service.spec.ts` tests valid payment, single/daily limits, blocked account and velocity; daily limit comes from `LimitService` |
+| Observer | Notify SMS/email/push independently, retry failures, tolerate redelivery | `backend/src/notifications/` (`notifications.service.ts`, `channels/`, `notifications.module.ts`) (origin/main) | Zyad Ramy | `docs/patterns/observer-notifications.md`; `notifications.service.spec.ts`, `channels.spec.ts`, platform integration; doc still has TODO placeholders for exact AI prompt/critique → TO FILL (Zyad Ramy) |
+
+### 3.1 Strategy pattern — Youssef Mohamed
+
+`FeeService.calculate(serviceType, amount, date)` must support fixed fees (2.50 for electricity and water), percentage with a minimum (mobile top-up: 1.5%, minimum 1.00), tiered fees (internet: 2.00 up to and including 200, 4.00 above) and a promotion window, with rule data stored in PostgreSQL and amounts as string/`Decimal`, never JavaScript numbers (`docs/patterns/strategy-fees.md`). The first green implementation at `764b411` put all branches in `FeeService`: a promotion check, `if (rule.strategy === 'FIXED') ... else if (PERCENTAGE_MINIMUM) ... else if (TIERED) ...`, tier loading and rounding all in one method.
+
+At `c915940` the branches were replaced by small strategies with the tests unchanged: `FixedFeeStrategy`, `PercentageMinimumFeeStrategy`, `TieredFeeStrategy`, `ZeroFeeStrategy` (promotion fee), an interface and `createFeeStrategy`; `FeeService` validates input, checks promotion, loads the active rule/tiers and delegates `strategy.calculate(value)`:
+
+```ts
+const rule = await this.rules.findActiveRule(serviceType);
+if (!rule) throw new NotFoundException(`No active fee rule for ${serviceType}`);
+const tiers = rule.strategy === 'TIERED' ? await this.rules.findTiers(rule.ruleId) : [];
+const strategy = createFeeStrategy(rule, tiers);
+return { serviceType, fee: strategy.calculate(value), promotion: false };
+```
+
+The recorded prompt asked for the four rule kinds and promotion from database rules (FR-24), then the simple if/else version, the Strategy refactor and a self-critique. The critique in the note is balanced: each rule now has its own class and tests, but the factory still switches on `strategy` (not fully Open/Closed), six small files replace one medium file, strategies receive `serviceType` only for error text, `FeeService` still decides to load tiers, and `ZeroFeeStrategy` ignores its amount argument. Verdict: keep the separation for clarity/testing, but it is not a pluggable runtime rule engine. The folder-to-pattern table is in `docs/patterns/strategy-fees.md`.
+
+### 3.2 Adapter and Factory — Youssef Shafey
+
+The adapter port (`inquiry`, `pay`, `queryStatus`) keeps protocol details out of Payment Processing. On `origin/main`, `electroco.adapter.ts` calls `/v2/inquiry`, `/v2/pay` and `/v2/status`, converts pounds to/from `amountPiasters` and signs requests with HMAC-SHA256 (`x-signature`); `aquaco.adapter.ts` handles SOAP/XML escaping, timeouts and SOAP faults; `topupnet.adapter.ts` treats an `ACCEPTED` response as asynchronous and polls status; `mocks/server.js` provides the three servers on ports 4001–4003, with `MOCK_ELECTROCO_FAIL`, `MOCK_AQUACO_FAIL` and `MOCK_TOPUPNET_FINAL_STATUS` failure modes. The registry maps normalized codes to adapters and is injected through `BILLER_ADAPTER_REGISTRY`, so adding a provider means adding an adapter and registering it. No automated tests or AI prompt/critique note for Adapter/Factory were found in the repository; `student3-adapter-factory.md` covers the pattern and a short architecture trade-off only. TO FILL (Youssef Shafey): adapter/registry tests, the pattern's before/AI prompt/critique/final-code note, and evidence that adding a biller changes only Biller Integration plus config.
+
+### 3.3 State and Chain of Responsibility — Mohamed Bahaa
+
+The payment lifecycle is encoded in `payment-state.ts` with a fixed transition table: `INITIATED -> FUNDS_HELD` or `REJECTED`; `FUNDS_HELD -> SENT_TO_BILLER`; `SENT_TO_BILLER -> COMPLETED`, `FAILED` or `UNKNOWN`; `UNKNOWN -> COMPLETED` or `FAILED`; `FAILED -> REFUNDED`; `COMPLETED`, `REJECTED` and `REFUNDED` are final. `payment-state.spec.ts` explicitly rejects refund from `UNKNOWN` or `COMPLETED`. The fraud chain implements AccountStatusRule, AmountLimitRule and VelocityRule behind a common interface; `FraudService` orders them, stops at the first rejection, receives the configured daily limit from `LimitService` instead of hard-coding it, and blocks for ten minutes after five payments in 60 seconds. Unit tests cover each chain outcome and payment service validation. The docs include prompts, critique of hard-coded limits/`COMPLETED -> REFUNDED`, and trade-offs. TDD ordering across Student 2's commits is discussed in section 4.3.
+
+### 3.4 Observer — Zyad Ramy
+
+`NotificationsService` receives payment events and notifies each registered observer. `SmsChannel`, `EmailChannel` and `PushChannel` implement the observer contract; channels are dispatched in parallel so a slow SMS does not delay email/push, and a unique constraint on (payment, event, channel) ignores redelivered events. A failing channel is retried three times and marked `UNDELIVERED` without throwing; payment processing and publishing are not failed by notification problems. Tests exist in `notifications.service.spec.ts`, `channels.spec.ts`, repository/provider specs and `platform.integration-spec.ts` (hard case #5 and redelivery). The note's AI prompt and critique sections on `origin/main` still contain "TODO (Student 4)" placeholders. TO FILL (Zyad Ramy): replace both TODO sections in `docs/patterns/observer-notifications.md` with the actual prompt/answer and critique.
+
+## 4. Test, coverage and traceability results
+
+### 4.1 Commands run on this branch (18 December 2026)
+
+All commands below were run in `backend/` on `docs/final-report` with the local PostgreSQL 16 container from `docker compose` (`DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink`, `JWT_SECRET=final-report-integration-secret` for integration). Output summaries are repeated in section 9.2.
+
+| Command | Exit | Real result |
+|---|---|---|
+| `npm run lint` | 0 | No lint errors |
+| `npm run test:cov` | 0 | 21 suites, 152 tests passed, 0 failed; 9.087 s; coverage generated |
+| `npm run test:integration` | 0 | 7 suites, 46 tests passed, 0 failed; 24.463 s |
+| `npm run build` | 0 | Nest build completed |
+| `docker compose config --quiet` | 0 | Local compose file valid |
+
+`origin/main` test results were **not** re-run here because this branch lacks those files: Student 4's report states 238 unit tests, 53 PostgreSQL integration tests and 3 RabbitMQ integration tests, with 71.13% whole-project line coverage against the 70% CI gate. Treat those as teammate-reported until a fresh run on `origin/main` is attached.
+
+### 4.2 Coverage from the actual Jest output
+
+The `test:cov` output contains the Jest `All files` summary and folder rows below (statements / branches / functions / lines, percentages). Repository adapters outside `wallet` are not unit-covered because their tests are in the separate integration run; the unit coverage output shows them at 0% and the integration run is not merged into this table.
+
+| Scope | % Stmts | % Branch | % Funcs | % Lines |
+|---|---:|---:|---:|---:|
+| **All files** | **75.83** | **71.36** | **71.42** | **76.54** |
+| src (root app service) | 100 | 100 | 100 | 100 |
+| src/accounts | 95.12 | 77.27 | 100 | 94.87 |
+| src/admin-config | 99.45 | 96.05 | 100 | 99.45 |
+| src/admin-config/repositories | 6.08 | 4.54 | 8.69 | 4.71 |
+| src/audit | 100 | 95.83 | 100 | 100 |
+| src/audit/repositories | 0 | 0 | 0 | 0 |
+| src/auth | 98.11 | 86.11 | 100 | 97.87 |
+| src/commission | 86.48 | 77.35 | 100 | 86.11 |
+| src/commission/repositories | 0 | 0 | 0 | 0 |
+| src/fee | 92.85 | 80 | 100 | 92.30 |
+| src/fee/domain | 88.88 | 50 | 100 | 88.88 |
+| src/fee/repositories | 0 | 0 | 0 | 0 |
+| src/fee/strategies | 94.73 | 80 | 100 | 94.73 |
+| src/limit | 100 | 100 | 100 | 100 |
+| src/limit/repositories | 0 | 0 | 0 | 0 |
+| src/refund-requests | 100 | 95.74 | 100 | 100 |
+| src/refund-requests/repositories | 15.55 | 16.66 | 15.38 | 12.82 |
+| src/wallet | 89.70 | 75 | 100 | 89.39 |
+| src/wallet/domain | 100 | 100 | 100 | 100 |
+| src/wallet/repositories | 100 | 86.66 | 100 | 100 |
+
+The same output's key service-file rows are: `wallet.service.ts` 94.11/80.39/100/94.01, `top-up.service.ts` 79.41/60/100/78.78, `wallet-view.service.ts` 100/83.33/100/100; `fee.service.ts` 92.85/80/100/92.30; `commission.service.ts` 86.48/77.35/100/86.11; `auth.service.ts` 95.23/86.66/100/94.73; `jwt-auth.guard.ts` 100/86.66/100/100 and `roles.guard.ts` 100/83.33/100/100; `accounts.service.ts` 95.12/77.27/100/94.87; `admin-config.service.ts` 99.45/96.05/100/99.45; `audit.service.ts` 100/95.83/100/100; `limit.service.ts` 100/100/100/100; `refund-requests.service.ts` 100/95.74/100/100; strategies 90.9–100% lines. The Jest configuration enforces 70% lines; `jest.config.ts` excludes `main.ts` and module files and was not changed to raise coverage.
+
+### 4.3 TDD evidence
+
+| Feature / scope | Red (failing test commit) | Green (implementation) | Refactor / cleanup and caveat |
+|---|---|---|---|
+| Wallet ledger (FR-5) | `b0d769f` | `35cef95` | `f55321b`. Red failed at module resolution (`Cannot find module`), not at assertions; not assertion-level TDD. Numeric-money fix: red `6dbe88d` → green `d60a24c` |
+| Holds and concurrency (FR-5, hard case #4) | `922de73` | `2290b87` | `9be1843`. First concurrency test was a false positive without the lock; replacement lock-wait, ten-way hold and concurrent-release tests were added later |
+| Top-up idempotency (FR-4) | `6a4eebe` | `663669a` | `HardenTopUps` migration; same-key, crash-recovery and concurrent same-key integration tests. Credits and status still use idempotency/unique index rather than one shared transaction |
+| Fees and commission (FR-16/17) | `a204b3a` | `764b411` | `c915940` Strategy refactor with unchanged tests. Caveat: an early implementation-first attempt was stashed at `dc3f818` (07:22) before the 11:59 red commit; missing migration registration fixed at `d1260fd`; commission retry red `16c8508` → green `157d347` |
+| Admin config / audit / refunds (FR-24/25/27) | `b50750d`, `2bd40bd`, `3b566f5` | `49cf1ae`, `93948c2`, `c3eb235` | Red/green pairs for admin config + audit, wallet audit context and refund requests; coverage/role tests follow |
+| Notifications observer (FR-23) | `12efe0c` | `a9fe704` | Student 4 red/green pair in git history; tests in notifications specs |
+| Payments/fraud (FR-8–19) | No earlier red commit found | `8472631` (9 Dec), compile fix `241e5a0` | Payment service tests committed later at `c02ca24` (18 Dec); implementation precedes tests in history, so this is not TDD evidence. TO CONFIRM (Mohamed Bahaa): final test commit and rationale |
+| Biller adapters/callback (FR-6/7/14/15) | None found | `52e556f` single feature commit | No tests under `billers`; no TDD evidence. TO FILL (Youssef Shafey): red/green tests for adapters, registry and duplicate callback |
+
+At least three local features show commit-level red/green/refactor (holds, fees, admin/audit/refunds), even though the earliest ledger red commit only failed compilation. Mutation checks recorded by Youssef Mohamed all failed as expected and were restored: removing the 403 guard, audit record, immutability trigger, stale-fee cache check, refund ownership/duplicate guards, tier ordering check, unique-violation mapping, money formatting, audit identifier limit and top-up audit argument (`docs/report-student1.md`).
+
+### 4.4 The eight hard cases
+
+| # | Hard case | Owner | Proving test / evidence (or gap) |
+|---|---|---|---|
+| 1 | Same payment request sent twice | Mohamed Bahaa | `payment.service.spec.ts`: `returns the existing payment for a repeated idempotency key and does not charge again`; `returns the winner when two identical requests race and the insert hits the unique key`. Test exists on origin/main; Student 2 checklist still asks for a database-backed duplicate-key test → TO FILL (Mohamed Bahaa) |
+| 2 | ElectroCo takes 12 s → `UNKNOWN`, funds remain held | Mohamed Bahaa; mock delay by Youssef Shafey | `payment.service.spec.ts`: `becomes UNKNOWN after 10 s and the funds stay held, no charge and no release` (unit/fake timer). Mock `server.js` has no 12 s delay mode → TO FILL (Youssef Shafey): mock delay mode and real end-to-end test |
+| 3 | AquaCo rejects → `FAILED` → release → SMS | Youssef Shafey; payment logic help from Mohamed Bahaa | Payment side: `payment.service.spec.ts`: `releases the hold and refunds when the biller rejects the payment`. No confirmed AquaCo-refusal integration test found → TO FILL (Youssef Shafey): adapter failure test and end-to-end SMS check |
+| 4 | Two concurrent holds, only one affordable | Youssef Mohamed | `wallet.integration-spec.ts` against real PostgreSQL: `allows exactly one of two concurrent holds when only one is affordable`; `waits for a competing transaction holding the wallet row lock`; `allows only five of ten concurrent holds when only five are affordable`; `allows exactly one of two concurrent releases and writes one release pair`. All passed in the local 46-test integration run |
+| 5 | SMS provider down → payment completes, SMS retried then `UNDELIVERED` | Zyad Ramy | `notifications.service.spec.ts`: `retries a failing SMS 3 times then marks it UNDELIVERED without throwing`; `platform.integration-spec.ts`: `hard case #5: a dead SMS provider is retried 3 times then UNDELIVERED, other channels still sent` (origin/main; teammate-reported, not re-run here) |
+| 6 | TopUpNet callback arrives twice → process once | Youssef Shafey | No automated test found for duplicate callbacks. Code has unique `event_id` and returns `{received:true, duplicate:true}` on Postgres unique violation, but this is unproven by tests → TO FILL (Youssef Shafey): duplicate callback unit + integration tests |
+| 7 | Settlement says Paid for a payment we have as Failed | Zyad Ramy | `compare-settlement.spec.ts`: `flags a payment we have as FAILED but the biller settled as PAID`; `platform.integration-spec.ts`: `hard case #7: a settlement row PAID for a payment we have as FAILED appears in the report and is audited` (origin/main; teammate-reported, not re-run here) |
+| 8 | New biller requires integration + config only | Youssef Shafey | Catalog POST endpoints and adapter registry exist, but no new-biller demonstration/test or before/after file list found → TO FILL (Youssef Shafey): add a fourth mock biller/adaptor and show only Biller Integration + config changed |
+
+**Hard case #4 explained.** The test runs two `WalletService.hold` calls concurrently against one wallet that can afford only one. `hold` opens a transaction, locks the wallet row with `pessimistic_write` (`SELECT ... FOR UPDATE` via `typeorm-wallet-transaction.runner.ts`), reads `available` from `ledger_entries`, writes an ACTIVE hold plus HOLD ledger pair, or throws `ConflictException('Insufficient available balance')`. The deterministic lock proof starts a separate transaction that holds the wallet row `FOR UPDATE`, starts the competing `hold`, then queries `pg_stat_activity` to see a session waiting on the wallet-row `FOR UPDATE` query. The ten-way test proves five succeed and five conflict, the concurrent-release test proves one release pair is written, and the immutability test proves row UPDATE/DELETE are blocked while TRUNCATE is still allowed. This case was re-run and passed locally in `wallet.integration-spec.ts`.
+
+### 4.5 FR → module → test traceability
+
+Paths: local unit specs are under `backend/src/`, local integration specs under `backend/test/integration/`; tests marked `main` exist in `origin/main` and were not re-run here. `U` = unit spec, `I` = integration spec.
+
+| FR | Module(s) | Proving test / evidence | Status |
+|---|---|---|---|
+| FR-1 | accounts, auth | `accounts.service.spec.ts` `creates a BASIC CUSTOMER...`; I `phase3` `registers a BASIC customer...` | Tested local |
+| FR-2 | accounts | U `upgrades BASIC to VERIFIED...`; I `phase3` `allows SUPPORT to upgrade...` | Tested local |
+| FR-3 | wallet, accounts | U `wallet.service.spec.ts` `computes available and held balances...`; `wallet-view.service.spec.ts`; I `phase3` wallet reads | Tested local |
+| FR-4 | wallet / top-up | U `top-up.service.spec.ts`; I `phase3` top-up, repeated key, crash recovery, concurrent same key. Agent-assisted top-up not implemented (`docs/progress/student1.md`) | Partial; TO CONFIRM (team) |
+| FR-5 | wallet | U `money.spec.ts`, `wallet.service.spec.ts`; I `wallet.integration-spec.ts` hold/release/charge, immutable ledger; `migrations` down/up | Tested local |
+| FR-6 | billers | `billers.controller.ts` GET/POST routes; no specs found → TO FILL (Youssef Shafey). POST uses JwtAuthGuard only, no ADMIN RolesGuard | Partial |
+| FR-7 | billers | GET services/required fields code; no specs found → TO FILL (Youssef Shafey) | Partial |
+| FR-8 | payments, fee, billers | U `payment.service.spec.ts` `returns amount, fee and total from the biller and the fee rules`; `fee.service.spec.ts` | Tested main |
+| FR-9 | payments, wallet | U `completes: hold, call biller, charge, COMPLETED, event`; no full Postgres/mock-biller payment integration found | Partial |
+| FR-10 | payments | Hard case #1 tests on `payment.service.spec.ts`; DB-backed duplicate test still requested by checklist | Partial |
+| FR-11 | payments state | U `payment-state.spec.ts` `allows only the specified successful path`, `does not allow refund from UNKNOWN or COMPLETED`, `allows only FAILED -> REFUNDED` | Tested main |
+| FR-12 | payments, wallet | Release/charge paths in `payment.service.spec.ts` and wallet integration tests | Tested main/local |
+| FR-13 | payments | U `becomes UNKNOWN after 10 s...`, `goes to UNKNOWN ... when the biller call throws`, `resolveUnknown` tests. No scheduler/worker for 1/5/15-minute re-query found → TO CONFIRM (Mohamed Bahaa) | Partial |
+| FR-14 | billers | Callback controller/service with HMAC and unique event_id; no specs found → TO FILL (Youssef Shafey) | Partial |
+| FR-15 | billers/adapters | Three adapters on origin/main; optional NetCo not found. No adapter tests → TO FILL (Youssef Shafey) | Partial |
+| FR-16 | fee | `fee.service.spec.ts` fixed/percentage/minimum/tier boundaries/promotion; I `fee-commission` DB rules/promotion; strategy tests | Tested local |
+| FR-17 | payments, commission | U `pays the agent commission when an agent makes the payment`; `commission.service.spec.ts` 40%, idempotency, mismatch; I `fee-commission` ledger commission | Tested main/local |
+| FR-18 | fraud, limit | U `fraud.service.spec.ts` `enforces single and daily limits`; `payment.service.spec.ts` amount outside limits; daily-limit concurrency race open | Partial; TO CONFIRM (Mohamed Bahaa) |
+| FR-19 | fraud, payments | U `fraud.service.spec.ts` `rejects blocked accounts and velocity abuse`; `blocks the customer for 10 minutes after 5 payments in 60 seconds` | Tested main; persistence/unblock TO CONFIRM (Mohamed Bahaa) |
+| FR-20 | support | main `support.service.spec.ts` search/date/history; I `platform` `support finds a payment by reference and date, with its notifications` | Teammate-reported |
+| FR-21 | support, auth | main `support.service.spec.ts` block/unblock + audit; I `support blocks and unblocks an account...`; login does not reject blocked users; fraud rule rejects payment | Partial |
+| FR-22 | notifications | main `notifications.service.spec.ts` `notifies every channel...`; `channels.spec.ts`; I completed event sends once | Teammate-reported |
+| FR-23 | notifications | main `retries a failing SMS 3 times...`, `stops retrying as soon as a retry succeeds`; I hard case #5 | Teammate-reported |
+| FR-24 | admin-config, limit, fee | I `admin-config-audit` updates fees/promotions and limits without redeploy; U admin-config validation/audit; U audit limit service | Tested local |
+| FR-25 | audit, admin-config, wallet | U `audit.service.spec.ts`; `admin-config.service.spec.ts`; I audit rollback/immutability, wallet audit, top-up audit; commission/top-up audit context tests | Partial (100% proof missing) |
+| FR-26 | reconciliation | main `compare-settlement.spec.ts`, `reconciliation.service.spec.ts`, I platform hard case #7. Student 3 doc's `/reconciliation/import` and `/issues` endpoints do not match origin/main's upload/runs controller → TO CONFIRM (Youssef Shafey) | Teammate-reported |
+| FR-27 | refund-requests | U `refund-requests.service.spec.ts` create/own/duplicate/role; I `refund-requests` partial unique index, ownership, zero money on approval | Partial/Open |
+| FR-28 | daily totals (Could) | No module/endpoint/test found on origin/main or local | Missing; TO FILL (team) |
+
+### 4.6 Non-functional requirement results
+
+| NFR | Target | Evidence in repository | Status |
+|---|---|---|---|
+| NFR-1 | Zero double charges and zero negative balances in duplicate/concurrency tests | Local real-Postgres concurrent hold/release and top-up/commission idempotency tests passed; load branch reports 0 duplicate keys, 0 double-charged holds, 0 negative buckets across 5,181 completed payments | Proven in tests/load runs (not re-run on origin/main here) |
+| NFR-2 | 100 payments/s for 1 minute against mock billers | Load branch: 100/s target **not met** on 1 vCPU/4 GB (about 46/s, 2,782 completed, 8 failures, p95 ~14 s); 40/s held with p95 3.9 s; team-hardware rerun required | Not met / Partial; TO FILL (Zyad Ramy): rerun on team machine |
+| NFR-3 | One biller down does not stop other billers | No test found that takes one mock biller offline and pays through another. SMS/broker resilience tests cover different failures | Missing; TO FILL (Youssef Shafey) |
+| NFR-4 | New biller changes only Biller Integration + config | Registry/adapter design supports it, but no fourth-biller demonstration/test or changed-file list found | Missing proof; TO FILL (Youssef Shafey) |
+| NFR-5 | 100% of money movements have audit record (who/when/why) | Wallet hold/release/charge/credit accept audit context and payment/top-up/commission call sites pass it; admin/audit/refund tests pass. `WalletService` still allows omitting audit context (test confirms no row when omitted), and no exhaustive check compares all ledger movements to audit rows | Partial; TO FILL (Youssef Mohamed): decide mandatory audit and add 100% reconciliation test |
+| NFR-6 | ≥70% domain lines and pipeline coverage report | Local `test:cov` 76.54% lines against Jest 70% line threshold (whole backend, not domain-only); origin/main CI has a 70% line gate + coverage summary/artifact and teammate-reported 71.13%. Repository files outside wallet are 0% unit-covered and integration coverage is separate | Partial (threshold/report exist; domain-only and repository coverage not proven) |
+
