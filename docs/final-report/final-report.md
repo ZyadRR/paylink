@@ -8,7 +8,7 @@
 
 ## 1. Project and team
 
-PayLink is a bill-payment backend for electricity, water, mobile top-up and internet bills in Egypt (README: "Bill-payment backend for the Year Work Project"). The planned Phase 2 scope is a NestJS/TypeScript + PostgreSQL + Docker system with six modules — Accounts & Wallet, Biller Catalog, Payment Processing, Biller Integration, Fees & Commissions, Notifications — plus Fraud and Reconciliation, 10+ tables/migrations, 20+ OpenAPI endpoints, three mock billers, eight hard-case tests, 70%+ coverage in the pipeline, five+ patterns, three ADRs, event-driven Notifications/Reconciliation, ElectroCo v2, CI/CD with local deploy and rollback, a deployment comparison, an 8-minute demo and documentation. The table is the planned allocation; implementation evidence follows.
+PayLink is a bill-payment backend for electricity, water, mobile top-up and internet bills in Egypt (README: "Bill-payment backend for the Year Work Project"). Phase 2 planned a NestJS/TypeScript + PostgreSQL + Docker system with six modules (Accounts & Wallet, Biller Catalog, Payment Processing, Biller Integration, Fees & Commissions, Notifications) plus Fraud and Reconciliation, 10+ tables/migrations, 20+ OpenAPI endpoints, three mock billers, eight hard-case tests, 70%+ pipeline coverage, five+ patterns, three ADRs, event-driven side effects, ElectroCo v2, CI/CD with local deploy/rollback, a deployment comparison, an 8-minute demo and documentation (`docs/drafts/team-split.md`). The table is planned allocation; implementation evidence follows.
 
 | Student | Planned modules | FRs | Patterns | Hard cases | ADRs / documents |
 |---|---|---|---|---|---|
@@ -19,13 +19,13 @@ PayLink is a bill-payment backend for electricity, water, mobile top-up and inte
 
 **Lead roles:** TO FILL (roles): requirements lead, quality/DevOps lead and architecture lead must be named and differ from Phase 1.
 
-**Evidence boundary.** Local checks on 18 Dec 2026: lint, build, 21 unit suites / 152 tests, 7 integration suites / 46 tests, 76.54% lines (section 4). On `origin/main` (`e83ea39`) the teammates' merged code exists; Student 4's report states 238 unit tests, 53 PostgreSQL + 3 RabbitMQ integration tests and 71.13% lines — teammate-reported, not re-run here. The load branch adds `1dccdca`.
+**Evidence boundary.** Local checks (18 Dec 2026): lint/build, 21 unit suites / 152 tests, 7 integration suites / 46 tests, 76.54% lines (section 4). `origin/main` (`e83ea39`) has teammates' merged code; Student 4 reports 238 unit, 53 PostgreSQL + 3 RabbitMQ integration tests and 71.13% lines (not re-run here). Load branch adds `1dccdca`.
 
 ## 2. Architecture overview
 
 ### 2.1 Style, ownership and diagrams
 
-PayLink is a modular monolith (NestJS + one PostgreSQL database) with RabbitMQ for asynchronous side effects (`docs/adr/ADR-architecture-style.md`, `ADR-002-payment-module-communication.md`, `ADR-data-ownership.md`). Design diagrams are in `docs/design/`: `use_case.puml`, `Class.puml`, `ERD.puml`, `state.puml`, `Sequence_Diagram.puml`, `sequence_pay_bill.puml`. Modules use exported services (Wallet, Fee, Limit, Commission, Audit), a biller adapter registry and payment events (`ADR-002` option B). The data-ownership ADR chooses one DB with one owning module per table (option 2); other modules call the owner's service, enforced by review not by PostgreSQL. One documented exception is `AdminConfigModule`, which writes fee/promotion/limit tables plus the audit row in one transaction.
+PayLink is a modular monolith (NestJS + one PostgreSQL database) with RabbitMQ for asynchronous side effects (`docs/adr/ADR-architecture-style.md`, `ADR-002-payment-module-communication.md`, `ADR-data-ownership.md`). Design diagrams: `docs/design/` (`use_case`, `Class`, `ERD`, `state`, `Sequence_Diagram`, `sequence_pay_bill` `.puml`). Modules use exported services (Wallet, Fee, Limit, Commission, Audit), a biller adapter registry and payment events (`ADR-002` option B). The data-ownership ADR chooses one DB with one owning module per table (option 2); other modules call the owner's service, enforced by review not PostgreSQL. One documented exception is `AdminConfigModule`, which writes fee/promotion/limit tables plus the audit row in one transaction.
 
 Deviations on `origin/main`: `PaymentService` injects the `User` repository, reads customer/agent rows and writes velocity block fields; `SupportService` injects `User` and writes block state + audit; `TypeOrmRecipientResolver` reads users read-only. TO CONFIRM (team): approve a documented exception or route these through AccountsService.
 
@@ -50,7 +50,7 @@ Dashed nodes are split modules present on `origin/main` but absent from this loc
 
 ### 2.2 Payment flow and events
 
-On `origin/main`: authenticate → inquiry through the biller adapter + fee preview → validate payment and take the live bill amount → fraud chain (account, single/daily limit, velocity) → wallet hold under transaction + row lock → biller call → charge and `COMPLETED`, or release/refund on confirmed failure. Slow, thrown or async calls become `UNKNOWN` with the hold still active; `UNKNOWN` is never auto-refunded. Agent payments credit 40% of the fee to the agent. `PaymentCompleted`, `PaymentFailed` and `PaymentUnknown` are published after state changes. RabbitMQ has a topic exchange, durable queues, publisher confirms, dead-letter queue and reconnect, with an in-memory bus when `RABBITMQ_URL` is unset; publish failure is logged/swallowed so payments do not fail, but events during an outage are lost (no outbox).
+On `origin/main`: authenticate → inquiry + fee preview → validate and take the live bill amount → fraud chain (account, single/daily limit, velocity) → wallet hold under transaction + row lock → biller call → charge/`COMPLETED` or release/refund on failure. Slow/thrown/async calls become `UNKNOWN` with the hold active and are never auto-refunded. Agent payments credit 40% of the fee. `PaymentCompleted/Failed/Unknown` publish after transitions. RabbitMQ uses a topic exchange, durable queues, confirms, dead-letter queue and reconnect (in-memory bus if unset); publish failures are logged/swallowed, so payments survive, but outage events are lost (no outbox).
 
 ### 2.3 Database tables and migrations
 
@@ -67,9 +67,9 @@ Amounts are exact numeric types; wallet balance is derived from append-only `led
 
 ### 2.4 Quality-attribute analysis (condensed from `docs/analysis-quality-attributes.md`)
 
-- **Performance:** payment path is synchronous/in-process; one broker publish after the state change; channels run in parallel. k6 targets 100 payments/s for 60 s over 2,000 customers. On 1 vCPU / 4 GB (everything together), the 100/s run started ~2,790/6,000 (~46/s), completed 2,782, failed 8 (0.17%), p95 ~14 s, and exhausted 600 VUs; at 40/s it started 2,401, completed 2,399, failed 2, p95 3.9 s. **NFR-2 is not met on that machine**; rerun on team hardware is required and no profiling exists. Correctness held: 0 duplicate keys, 0 double-charged holds, 0 negative buckets across 5,181 completed payments.
+- **Performance:** payment path is synchronous; one broker publish after transition; channels run in parallel. k6 targets 100 payments/s for 60 s over 2,000 customers. On 1 vCPU / 4 GB, the 100/s run started ~2,790/6,000 (~46/s), completed 2,782, failed 8 (0.17%), p95 ~14 s, and exhausted 600 VUs; at 40/s it started 2,401, completed 2,399, failed 2, p95 3.9 s. **NFR-2 is not met there**; rerun on team hardware (no profiling yet). Correctness held: 0 duplicate keys, 0 double-charged holds, 0 negative buckets across 5,181 payments.
 - **Availability:** SMS down → retry 3 times (1 s, 5 s), `UNDELIVERED`, email/push unaffected; broker down → payment completes, `/health` degraded, events lost; consumer throw → `paylink.dead-letter`; DB down → `/health` 503; bad deploy → `scripts/deploy.sh` health check then rollback.
-- **Modifiability:** new channel = channel class + one observer registration + template; new consumer = queue/routing binding; new difference type = one function + union; template edits are isolated. Weak spot: shared payment-event contract.
+- **Modifiability:** channel = class + one observer registration + template; consumer = queue/routing binding; difference type = one function + union; template edits isolated. Weak spot: shared payment-event contract.
 
 ## 3. Pattern catalogue
 
@@ -143,7 +143,7 @@ Jest `All files` and per-folder rows (statements/branches/functions/lines %):
 | src/wallet/domain | 100 | 100 | 100 | 100 |
 | src/wallet/repositories | 100 | 86.66 | 100 | 100 |
 
-Key file rows from the same output: `wallet.service.ts` 94.11/80.39/100/94.01; `top-up.service.ts` 79.41/60/100/78.78; `fee.service.ts` 92.85/80/100/92.30; `commission.service.ts` 86.48/77.35/100/86.11; `accounts.service.ts` 95.12/77.27/100/94.87; `auth.service.ts` 95.23/86.66/100/94.73; `admin-config.service.ts` 99.45/96.05/100/99.45; `audit.service.ts` 100/95.83/100/100; `limit.service.ts` and `refund-requests.service.ts` 100 lines; fee strategies 90.9–100% lines. Repositories outside wallet are 0% unit-covered; their integration coverage is separate. Jest enforces 70% lines; exclusions were not loosened.
+Key service rows (stmts/branch/funcs/lines): `wallet.service.ts` 94.11/80.39/100/94.01; `fee.service.ts` 92.85/80/100/92.30; `commission.service.ts` 86.48/77.35/100/86.11; `audit.service.ts` 100/95.83/100/100; `limit.service.ts` and `refund-requests.service.ts` 100 lines. Repositories outside wallet are 0% unit-covered; integration coverage is separate. Jest enforces 70% lines; exclusions were not loosened.
 
 ### 4.3 TDD evidence
 
@@ -223,9 +223,9 @@ Local unit specs are under `backend/src/`, local integration under `backend/test
 
 ## 5. Pipeline, gaps and deployment
 
-**Today.** Local `.github/workflows/ci.yml` has one `build-test` job (Node 24, `npm ci`, lint, `test:cov`, build, `docker build`); local compose starts only app + PostgreSQL 16, with no JWT secret, migration job, RabbitMQ, mock billers or app healthcheck. `origin/main` CI has four jobs: `build-test` (lint, coverage with 70% line gate, summary + artifact), `integration` (Postgres 16 + RabbitMQ services, env `DATABASE_URL`/`RABBITMQ_URL`/`JWT_SECRET`, `npm run test:integration`), `images` (build `app` + `migrate` tagged with short SHA, `docker compose config --quiet`), and `deploy` (main push only, self-hosted runner, concurrency `deploy-main`, `./scripts/deploy.sh`, `docker compose ps`). Main compose adds `migrate`, `electroco` (4001), `aquaco` (4002), `topupnet` (4003), `rabbitmq` (5672/15672), healthchecks, retry delays and `SMS_PROVIDER_MODE`. `scripts/deploy.sh` builds tagged images, brings up compose, polls `/health` 30×2 s, records `.deploy/current`/`previous`, auto-rolls back on failure and supports manual rollback; `docs/deployment.md` requires additive migrations and documents `migration:revert`. Student 4's report says pipeline/compose were written and syntax-checked but not run with Docker. TO CONFIRM (Zyad Ramy): attach real CI, full `docker compose up --build`, health-check and rollback results.
+**Today.** Local CI has one `build-test` job (Node 24: `npm ci`, lint, `test:cov`, build, `docker build`); local compose runs only app + PostgreSQL 16, with no JWT secret, migrate job, RabbitMQ, mock billers or app healthcheck. `origin/main` CI has four jobs: `build-test` (70% line gate, coverage summary/artifact), `integration` (Postgres 16 + RabbitMQ services; env `DATABASE_URL`/`RABBITMQ_URL`/`JWT_SECRET`; `npm run test:integration`), `images` (build `app` + `migrate` tagged short SHA; `docker compose config --quiet`), and `deploy` (main push only: self-hosted runner, `deploy-main` concurrency, `./scripts/deploy.sh`, `docker compose ps`). Main compose adds `migrate`, `electroco` 4001, `aquaco` 4002, `topupnet` 4003, `rabbitmq` 5672/15672, healthchecks, retry delays and `SMS_PROVIDER_MODE`. `scripts/deploy.sh` builds tagged images, starts compose, polls `/health` 30×2 s, records `.deploy/current`/`previous`, auto-rolls back on failure and supports manual rollback; `docs/deployment.md` requires additive migrations and documents `migration:revert`. Student 4's report says pipeline/compose were not run with Docker. TO CONFIRM (Zyad Ramy): attach real CI, full `docker compose up --build`, health and rollback results.
 
-**Gaps.** (1) Local report branch CI/compose are stale. (2) No executed deploy/rollback or 7-service compose evidence. (3) No biller adapter/registry/callback tests and no full Postgres + mock-biller payment integration test; 8 hard cases not all covered. (4) Mock 2–4 s/12 s delay modes absent. (5) Coverage is whole-backend, not domain-only; repository files are 0% unit-covered and integration coverage is separate. (6) k6 is not in CI and 100/s failed. (7) Main docs count 17 tables/9 migrations vs 21/10, and Student 3/Platform reconciliation endpoints conflict. (8) OpenAPI is reported (31 endpoints) not regenerated here. (9) Biller POSTs require only JWT, not ADMIN; no edit/disable endpoints.
+**Gaps.** (1) Local report branch CI/compose are stale. (2) No executed deploy/rollback or 7-service compose evidence. (3) No biller adapter/registry/callback tests or full Postgres + mock-biller payment integration test; hard cases incomplete. (4) Mock 2–4 s/12 s delay modes absent. (5) Coverage is whole-backend, not domain-only; repository files 0% unit-covered; integration coverage separate. (6) k6 not in CI and 100/s failed. (7) Main docs say 17 tables/9 migrations vs 21/10; Student 3/Platform reconciliation endpoints conflict. (8) OpenAPI reported (31 endpoints) not regenerated here. (9) Biller POSTs require only JWT, not ADMIN; no edit/disable endpoints.
 
 **Deployment comparison.** The only current comparison (`docs/patterns/student3-adapter-factory.md`) is single process vs separate adapter services vs broker for async workflows, not local vs two cloud options with cost/scaling/risk. TO FILL (Youssef Shafey): write the required comparison (e.g. local Docker Compose vs managed container service + managed PostgreSQL/RabbitMQ vs Kubernetes/managed services), covering cost drivers, scaling and operational/security risks.
 
@@ -238,10 +238,11 @@ Current merged code has ElectroCo v2 in `backend/src/billers/adapters/electroco.
 Counts were obtained with PowerShell regex over local files and read-only `git show` (command summary shown; output labels are the source for each number):
 
 ```powershell
-# local docs/prompt-log.md -> 10
-# local docs/drafts/prompt-log-student1-draft.md -> 10
-# origin/main:docs/prompt-log.md -> 10 numbered entries + 3 Student 2 table rows
-# origin/main:docs/drafts/prompt-log-student4-draft.md -> 6
+(Select-String docs/prompt-log.md -Pattern '^## \d+\.').Count                         # 10 (shared Phase 1)
+(Select-String docs/drafts/prompt-log-student1-draft.md -Pattern '^## \d+\.').Count  # 10
+(git show origin/main:docs/prompt-log.md | Select-String -Pattern '^## \d+\.').Count # 10
+(git show origin/main:docs/prompt-log.md | Select-String -Pattern '^\| (Payment lifecycle|Fraud checks|Biller integration)').Count # 3 S2 rows
+(git show origin/main:docs/drafts/prompt-log-student4-draft.md | Select-String -Pattern '^## \d+\.').Count # 6
 ```
 
 | Source | Entries | Author/tool recorded | Issue entries | Accepted/normal | Rejected/fixed | Categories |
@@ -256,12 +257,12 @@ Counts were obtained with PowerShell regex over local files and read-only `git s
 
 **Where AI helped and failed.** Helped: Phase 1 diagrams, NestJS/Docker/CI scaffolding, focused tests, Strategy refactor, Observer/retry design and integration checks. Recorded failures:
 
-- **Youssef Mohamed (all Student 1 incidents):** (1) red ledger tests failed `Cannot find module`, not assertions (`b0d769f`); (2) accepted JS numbers so `postEntry(10)` returned `"10.00"` (`6dbe88d` → `d60a24c`); (3) first concurrency test passed without the lock (false positive; replaced at `9be1843`); (4) top-up credit/status were separate transactions, double-credit risk (`6a4eebe` → `663669a`: idempotency key, partial unique index, recovery); (5) commission retry used new arguments instead of stored row (`16c8508` → `157d347`); (6) Phase 4 implementation-first stash `dc3f818` before red `a204b3a`, fee migration missing from `data-source.ts` (fixed `d1260fd`); (7) mutation (`UserRole.CUSTOMER` added to refund approve/reject roles) left while a report said clean; found by `git status`/`git diff`, restored; test failed expected 403/got 200 then passed after restore (no commit hash, working-tree event); (8) wrong baseline 78 vs real 82 unit tests (88 collected included 2 untracked placeholder specs + 4 failures; corrected `b374c0d`, `fbee945`).
+- **Youssef Mohamed (all Student 1 incidents):** (1) red ledger tests failed `Cannot find module`, not assertions (`b0d769f`); (2) accepted JS numbers so `postEntry(10)` returned `"10.00"` (`6dbe88d` → `d60a24c`); (3) first concurrency test passed without the lock (false positive; replaced at `9be1843`); (4) top-up credit/status were separate transactions, double-credit risk (`6a4eebe` → `663669a`: idempotency key, partial unique index, recovery); (5) commission retry used new arguments instead of stored row (`16c8508` → `157d347`); (6) Phase 4 implementation-first stash `dc3f818` before red `a204b3a`, fee migration missing from `data-source.ts` (fixed `d1260fd`); (7) mutation (`UserRole.CUSTOMER` on refund approve/reject) left while a report said clean; `git status`/`git diff` found and restored it; role test expected 403/got 200 then passed after restore (no commit hash; working-tree event); (8) baseline 78 reported vs real 82 unit tests (88 collected included 2 untracked placeholder specs + 4 failures; corrected `b374c0d`, `fbee945`).
 - **Mohamed Bahaa (team log):** rejected `COMPLETED → REFUNDED` and hard-coded daily limits; replaced with closed transitions/forbidden test and `LimitService` limits.
-- **Youssef Shafey:** 0 entries found; TO FILL (Youssef Shafey).
-- **Zyad Ramy (S4 draft):** unnecessary `@types/amqplib`/`@nestjs/terminus` removed; non-existent `TooManyRequestsException` + missing `import type` fixed after `tsc`; mocks were green but startup failed on missing `JwtService` (fixed by importing `AuthModule`, caught by integration); coverage 64.9% <70% (missing entity exclusion pattern + real repo/provider/consumer tests → 71.13%; Student 2's `payment.service.ts` still 0% then); wrong `git stash` and formatter touching Student 1's migration restored/reverted.
+- **Youssef Shafey:** 0 entries; TO FILL (Youssef Shafey).
+- **Zyad Ramy (S4 draft):** removed unneeded `@types/amqplib`/`@nestjs/terminus`; fixed non-existent `TooManyRequestsException` + missing `import type` after `tsc`; mocks were green but startup failed on missing `JwtService` (imported `AuthModule`, caught by integration); coverage 64.9% <70% (entity exclusion pattern + real repo/provider/consumer tests → 71.13%; Student 2's `payment.service.ts` still 0% then); wrong `git stash` and formatter touching Student 1's migration restored/reverted.
 
-**Verification habits adopted.** Red tests must fail at assertions, not compilation; mutation checks must fail then be restored (403/audit guards, immutability trigger, fee cache, refund guards, tier ordering, unique-violation mapping, money formatting, audit limits); concurrency is proven against real PostgreSQL with `pg_stat_activity`/row locks; idempotency with same-key, concurrent and crash-recovery tests; fresh-DB migrations via `schema:drop` + `migration:run` and down/up test; integration tests boot the app because mocks miss DI errors; `git status`/`git diff` are read after AI edits/mutations; no passwords/real data/teammates' code to AI tools.
+**Verification habits.** Red tests must fail at assertions, not compilation; mutation checks must fail then be restored (403/audit guards, immutability trigger, fee cache, refund guards, tier ordering, unique-violation mapping, money formatting, audit limits); concurrency proven against real PostgreSQL with `pg_stat_activity`/row locks; idempotency via same-key, concurrent and crash-recovery tests; fresh-DB migrations via `schema:drop` + `migration:run` and down/up test; integration boots the app because mocks miss DI errors; `git status`/`git diff` read after AI edits/mutations; no secrets/real data/teammates' code to AI tools.
 
 ## 8. Requirements status, open decisions and Definition of Done
 
@@ -309,13 +310,11 @@ Counts were obtained with PowerShell regex over local files and read-only `git s
 
 | Commit(s) | Student / area | Evidence |
 |---|---|---|
-| `b0d769f`→`35cef95`→`f55321b`; `6dbe88d`→`d60a24c` | Youssef Mohamed / ledger | Red/green/cleanup (red failed module resolution); numeric money fix |
-| `922de73`→`2290b87`→`9be1843` | Youssef Mohamed / holds | Red/green, deterministic lock-wait, ten-way hold, concurrent release (#4) |
-| `6a4eebe`→`663669a`; `d1260fd`; `16c8508`→`157d347` | Youssef Mohamed / top-up, fees, commission | Idempotency/recovery, migration registration, commission retry fix |
-| `a204b3a`→`764b411`→`c915940`; `b50750d`→`49cf1ae`; `2bd40bd`→`93948c2`; `3b566f5`→`c3eb235` | Youssef Mohamed / fees, admin, audit, refunds | TDD pairs and Strategy refactor; early `dc3f818` caveat |
+| `b0d769f`→`35cef95`→`f55321b`; `6dbe88d`→`d60a24c`; `922de73`→`2290b87`→`9be1843` | Youssef Mohamed / ledger, holds | Red/green/cleanup (red failed module resolution), numeric money fix; deterministic lock-wait, ten-way hold, concurrent release (#4) |
+| `6a4eebe`→`663669a`; `d1260fd`; `a204b3a`→`764b411`→`c915940`; `16c8508`→`157d347` | Youssef Mohamed / top-up, fees, commission | Idempotency/recovery, migration registration, Strategy refactor, retry fix; early `dc3f818` caveat |
+| `b50750d`→`49cf1ae`; `2bd40bd`→`93948c2`; `3b566f5`→`c3eb235` | Youssef Mohamed / admin, audit, refunds | Red/green pairs for config+audit, wallet audit context, refunds |
 | `12efe0c`→`a9fe704` | Zyad Ramy / notifications | Red/green retry/undelivered (#5) |
-| `8472631`, `241e5a0`, `c02ca24` | Mohamed Bahaa / payments and fraud | Implementation, compile fix, later tests (merged `870fbc3`) |
-| `52e556f` (merged `e83ea39`) | Youssef Shafey / billers | Single feature commit; no specs under billers/mocks |
+| `8472631`, `241e5a0`, `c02ca24`; `52e556f` | Mohamed Bahaa / payments; Youssef Shafey / billers | Payments implementation, compile fix, later tests (merged `870fbc3`); single biller commit `52e556f` with no specs |
 | `d32e4fb`, `1290882`, `061c8ff`; `1dccdca` | Zyad Ramy / platform, DevOps, load | Event bus/reconciliation/support/health, tests, compose/CI/deploy/k6/docs; load results branch |
 
 ### 9.2 Command output summaries
