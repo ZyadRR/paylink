@@ -1,3 +1,4 @@
+
 import { Module } from '@nestjs/common';
 import { AccountsModule } from './accounts/accounts.module';
 import { AccountsController } from './accounts/accounts.controller';
@@ -16,11 +17,12 @@ import { WalletsController } from './wallet/wallets.controller';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
+import { PaymentsModule } from './payments/payments.module';
+import { BillersModule } from './billers/billers.module';
+import { ReconciliationModule } from './reconciliation/reconciliation.module';
 import { EventsModule } from './events/events.module';
 import { HealthModule } from './health/health.module';
 import { NotificationsModule } from './notifications/notifications.module';
-import { PaymentsModule } from './payments/payments.module';
-import { ReconciliationModule } from './reconciliation/reconciliation.module';
 import { SupportModule } from './support/support.module';
 
 @Module({
@@ -36,10 +38,11 @@ import { SupportModule } from './support/support.module';
     AdminConfigModule,
     RefundRequestsModule,
     DatabaseModule,
-    EventsModule,
     PaymentsModule,
-    NotificationsModule,
+    BillersModule,
     ReconciliationModule,
+    EventsModule,
+    NotificationsModule,
     SupportModule,
     HealthModule,
   ],

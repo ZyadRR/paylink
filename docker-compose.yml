@@ -7,9 +7,15 @@ services:
     environment:
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-paylink}:${RABBITMQ_PASS:-paylink}@rabbitmq:5672
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-real-deployments}
-      JWT_EXPIRES_IN: 1h
       PORT: 3000
+      JWT_SECRET: ${JWT_SECRET:-local-dev-secret-change-before-production}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      # Biller integrations (mock servers below)
+      ELECTROCO_BASE_URL: http://electroco:4001
+      AQUACO_BASE_URL: http://aquaco:4002/soap
+      TOPUPNET_BASE_URL: http://topupnet:4003
+      TOPUPNET_CALLBACK_SECRET: local-topupnet-callback-secret
+      ELECTROCO_HMAC_SECRET: local-electroco-secret
       # Simulated notification providers: set to "down" to demo hard case #5.
       SMS_PROVIDER_MODE: ${SMS_PROVIDER_MODE:-ok}
       NOTIFICATION_RETRY_DELAYS_MS: ${NOTIFICATION_RETRY_DELAYS_MS:-1000,5000}
@@ -20,6 +26,12 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      electroco:
+        condition: service_started
+      aquaco:
+        condition: service_started
+      topupnet:
+        condition: service_started
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -39,6 +51,33 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  electroco:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.js"]
+    volumes:
+      - ./backend/mocks:/app:ro
+    ports:
+      - "4001:4001"
+
+  aquaco:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.js"]
+    volumes:
+      - ./backend/mocks:/app:ro
+    ports:
+      - "4002:4002"
+
+  topupnet:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.js"]
+    volumes:
+      - ./backend/mocks:/app:ro
+    ports:
+      - "4003:4003"
 
   db:
     image: postgres:16
